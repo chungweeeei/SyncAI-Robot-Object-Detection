@@ -114,6 +114,27 @@ def test_circle_nms_keeps_the_best_of_a_group():
     assert kept[:, cp.X].tolist() == [0.3, 5.0]
 
 
+def test_tensorrt_ranges_cover_every_pillar_count_and_the_whole_grid():
+    wide = cp.ModelParams(
+        **{**P9.__dict__, "range_min": (-8.0, -4.0, -4.0), "range_max": (8.0, 4.0, 6.0)}
+    )
+    encoder, head_range = cp.tensorrt_input_ranges(wide)
+    assert encoder.input_name == "input_features"
+    assert encoder.min == (1, 32, 9)
+    assert encoder.opt == (100, 32, 9)  # the typical count, capped at max_pillars
+    assert encoder.max == (100, 32, 9)
+    # grid (nx, ny) = (32, 16): the canvas is rows y, columns x
+    assert head_range.input_name == "spatial_features"
+    assert head_range.min == head_range.opt == head_range.max == (1, 32, 16, 32)
+
+
+def test_tensorrt_ranges_tune_for_the_typical_pillar_count():
+    big = cp.ModelParams(**{**P10.__dict__, "max_pillars": 40000})
+    encoder, _ = cp.tensorrt_input_ranges(big)
+    assert encoder.opt == (cp.TYPICAL_PILLARS, 32, 10)
+    assert encoder.max == (40000, 32, 10)
+
+
 def test_box_corners_follow_yaw():
     box = np.array([1.0, 2.0, 0.0, 4.0, 2.0, 1.5, math.pi / 2, 0.9, 0.0])
     corners = cp.box_corners_bev(box)

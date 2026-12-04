@@ -30,6 +30,7 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 
 from syncai_object_detection import centerpoint as cp
 from syncai_object_detection import cloud_frames as cf
+from syncai_object_detection import execution_providers as ep
 
 REPORT_PERIOD = 10.0  # s between "how it is going" log lines
 
@@ -41,6 +42,12 @@ class ObjectDetector(Node):
         self._cloud_topic = declare("cloud_topic", "pointlio/body_cloud_dense").value
         self._model_dir = declare("model_dir", "models/lidar_centerpoint/base").value
         self._providers = declare("execution_providers", ["CPUExecutionProvider"]).value
+        self._tensorrt = ep.TensorrtSettings(
+            fp16=declare("tensorrt_fp16", True).value,
+            # Relative to the cwd, the workspace root, as model_dir is.
+            cache_dir=os.path.abspath(declare("tensorrt_cache_dir", "models/tensorrt_cache").value),
+            workspace_bytes=declare("tensorrt_workspace_mb", 4096).value << 20,
+        )
         self._score = declare("score_threshold", 0.35).value
         self._max_height = declare("max_height", 0.0).value
         self._tf_timeout = declare("transform_tolerance", 0.2).value
@@ -98,12 +105,18 @@ class ObjectDetector(Node):
 
     def _load_model(self):
         path = os.path.abspath(self._model_dir)
+        # TensorRT builds its engines here on a first start, which can take minutes.
+        self.get_logger().info(
+            f"loading the model in '{path}' on {self._providers}, {self._tensorrt}",
+            throttle_duration_sec=10.0,
+        )
+        started = time.monotonic()
         try:
-            model = cp.CenterPoint(path, self._providers)
-        except Exception as e:  # a missing file, a yaml this cannot decode, no onnxruntime
+            model = cp.CenterPoint(path, self._providers, self._tensorrt)
+        except Exception as e:  # a missing file, a yaml this cannot decode, an engine not built
             self.get_logger().error(
-                f"cannot load the model in '{path}' ({type(e).__name__}: {e}); "
-                "trying again while detected_objects has a subscriber",
+                f"cannot load the model in '{path}' after {time.monotonic() - started:.1f} s "
+                f"({type(e).__name__}: {e}); trying again while detected_objects has a subscriber",
                 throttle_duration_sec=10.0,
             )
             return False
@@ -111,8 +124,9 @@ class ObjectDetector(Node):
             self._model = model
         p = model.params
         self.get_logger().info(
-            f"model '{path}' on {model.providers}: {p.grid[0]} x {p.grid[1]} pillars of "
-            f"{p.voxel_size[0]} m, classes {list(p.class_names)}"
+            f"model '{path}' on {model.providers} in {time.monotonic() - started:.1f} s: "
+            f"{p.grid[0]} x {p.grid[1]} pillars of {p.voxel_size[0]} m, "
+            f"classes {list(p.class_names)}"
         )
         return True
 

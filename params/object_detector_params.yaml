@@ -18,11 +18,27 @@
     # the G23's indoor scans and costs twice the time (README, "What it finds").
     model_dir: "models/lidar_centerpoint/base"
 
-    # onnxruntime's, in order of preference. CPU last: on the robot the CPU is
-    # Point-LIO's; an onnxruntime without CUDA (a workstation's) skips it with
-    # a warning and runs on the CPU. No TensorRT: the encoder's input changes
-    # size every scan, and with no shape range its engine is rebuilt for each.
-    execution_providers: ["CUDAExecutionProvider", "CPUExecutionProvider"]
+    # onnxruntime's, in order of preference. TensorRT first: in FP16 it runs
+    # the head about three times as fast as CUDA in FP32 on robot01. CPU last:
+    # on the robot the CPU is Point-LIO's; an onnxruntime without TensorRT or
+    # CUDA (a workstation's) skips them with a warning and runs on the CPU.
+    execution_providers:
+      ["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]
+
+    # TensorRT's engines and timing cache, relative to the workspace root as
+    # model_dir is. Built here on the first start (seconds for the encoder,
+    # longer for the head) and loaded from here after; a new model, TensorRT
+    # or setting below builds new ones beside the old.
+    tensorrt_cache_dir: "models/tensorrt_cache"
+
+    # Half precision, which the Orin's tensor cores run; Autoware's default
+    # for the same networks.
+    tensorrt_fp16: true
+
+    # MiB TensorRT may use as scratch memory while it builds and runs an
+    # engine. With onnxruntime's default (1024) the head's build found no
+    # convolution that fit on robot01.
+    tensorrt_workspace_mb: 4096
 
     # A box under this is not published. 0.35 is what the model's own bundle
     # ships for every class and range.

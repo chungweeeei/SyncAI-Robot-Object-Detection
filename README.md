@@ -50,7 +50,10 @@ What a consumer can rely on:
 |---|---|---|
 | `cloud_topic` | `pointlio/body_cloud_dense` | relative, so it follows the namespace |
 | `model_dir` | `models/lidar_centerpoint/base` | a model bundle, relative to the cwd (the workspace root) |
-| `execution_providers` | `["CUDAExecutionProvider", "CPUExecutionProvider"]` | onnxruntime's, in order of preference; one the installed onnxruntime lacks is skipped with a warning |
+| `execution_providers` | `["TensorrtExecutionProvider", "CUDAExecutionProvider", "CPUExecutionProvider"]` | onnxruntime's, in order of preference; one the installed onnxruntime lacks is skipped with a warning |
+| `tensorrt_cache_dir` | `models/tensorrt_cache` | TensorRT's engines, built on the first start and loaded after; relative to the cwd |
+| `tensorrt_fp16` | true | TensorRT in half precision |
+| `tensorrt_workspace_mb` | 4096 | MiB of scratch memory TensorRT may use to build and run an engine |
 | `score_threshold` | 0.35 | boxes under it are not published |
 | `num_past_frames` | 2 | scans stacked behind the newest |
 | `max_height` | 0.0 | drop points this far above the ground, m; 0 keeps all |
@@ -155,8 +158,9 @@ uv run --with numpy --with pyyaml --with pytest python -m pytest test
 ```
 
 `test/test_centerpoint.py` (pillars, scatter, decoding, NMS against hand-worked
-numbers) and `test/test_cloud_frames.py` (the level frame, the sweep stack)
-need neither ROS nor weights. The decoding as a whole is checked by eye on a
+numbers, TensorRT's input ranges), `test/test_cloud_frames.py` (the level
+frame, the sweep stack) and `test/test_execution_providers.py` (the provider
+list onnxruntime is handed, TensorRT's options) need neither ROS nor weights. The decoding as a whole is checked by eye on a
 driving scan: `python -m syncai_object_detection.centerpoint <kitti .bin>
 --model-dir <bundle> --z-offset 1.73` must put its `CAR` boxes on the cars.
 

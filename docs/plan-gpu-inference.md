@@ -7,10 +7,16 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
 - 已完成：R0（兩個 repo 都開了 `research/gpu-inference` branch，筆記也建好了）
 - 已完成：R2，`syncai-robot-gpu` 已經 build 好，驗證通過（見「量測結果」）；改動 commit 在 Workspace 的同名 branch
 - 已完成：R3，robot01 已經換成 `syncai-robot-gpu`，nav stack 正常（見「量測結果」）
-- 已完成：`execution_providers` 改成 `[CUDA, CPU]`（params 和 README），讓 launch 直接用 CUDA 跑。onnxruntime 沒有 CUDA 時只發 warning，跑在 CPU 上（已在 robot01 實測），所以工作站播 bag 照樣能用
+- 已完成：`execution_providers` 改成 `[CUDA, CPU]`（params 和 README，commit e1172d4），讓 launch 直接用 CUDA 跑。U2 又把它改成 `[Tensorrt, CUDA, CPU]`。onnxruntime 沒有 CUDA 時只發 warning，跑在 CPU 上（已在 robot01 實測），所以工作站播 bag 照樣能用
 - 已完成：用 CUDA provider 在 robot01 上跑了一次，GPU 這條路走得通（見「量測結果 / 初步」）
-- 進行中：R4b TensorRT FP16，分段計時（R4a）延後（使用者 2026-12-04 決定）。原因 3（cuDNN 一直重挑演算法）已經排除：encoder 沒有 Conv，head 的輸入大小是固定的
-- 下一步：查清楚 head 建 TensorRT engine 為什麼失敗（見「量測結果 / R4b 步驟 0」）。使用者要求暫停，等指示再繼續
+- 進行中：R4b TensorRT FP16，採做法一（onnxruntime TensorRT EP），分段計時（R4a）延後。原因 3（cuDNN 一直重挑演算法）已經排除：encoder 沒有 Conv，head 的輸入大小是固定的
+  - U1 實驗 A 成立：`trt_max_workspace_size` 設成 4 GB 後，head 建得出 engine（見「量測結果 / R4b TensorRT FP16 在 robot01 上」）
+  - U2 的程式已經寫好並 commit，也在 robot01 上用 launch 跑過；**單元測試還沒跑**
+- 下一步：
+  - 跑單元測試
+  - 比較 FP16 和 FP32 的準確度：這次跑的時候畫面裡沒有人，偵測到 0 個框
+  - 在 robotdog-ai 有用 GPU 的時候再量一次
+  - 現在每次偵測約 105 ms，其中兩個網路只佔約 38 ms，剩下大多在 CPU 段，R4a 分段計時值得做了
 - 兩個 branch 都還沒 push：本機沒有 GitHub 憑證，由使用者處理
 - Branch：本 repo 和 Workspace 都是 `research/gpu-inference`
 - 原則：完全不碰 robotdog-ai 這個容器，也不在 host 上跑 GPU 測試；所有量測都在 robot01 容器裡做
@@ -47,17 +53,35 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
 ## 單位
 
 1. **R4b　TensorRT FP16**（先做，使用者 2026-12-04 決定）
-   - 做什麼：
-     - 動手前先在 robot01 裡做一次不改程式的實驗：用合成的輸入比較 CUDA FP32 和 TensorRT FP16 的耗時，以及建 engine 要多久
-     - provider 選項由一個純函式產生，內容是 FP16、engine 快取，以及兩個 session 各自的形狀範圍：
-       - encoder：`num_voxels` 從 1 到 `max_voxel_size`
-       - head：ONNX 裡也宣告成動態，但實際上固定是 1×32×480×480
-     - params 加對應的鍵
-     - 補測試
-   - 驗證：
-     - 單元測試通過
-     - 在 robot01 上，總耗時和 GR3D 要跟「量測結果 / 初步」裡 CUDA 的數字並排比較
-     - FP16 的準確度不能掉（之前 17 人找到 15 人）
+   - 為什麼：在 CUDA FP32 上，head 一次要 163.5 ms，佔掉整段 215 ms 的大部分（「量測結果 / R4b 步驟 0」）
+   - **U1　診斷 head 建 engine 失敗的原因**：不改 repo，在 robot01 裡用合成輸入跑
+     - 實驗 A：onnxruntime TensorRT EP，明確把 `trt_max_workspace_size` 設成 4 GB
+     - 實驗 B：直接用 TensorRT Python API（`python3-libnvinfer`）建 head 的 FP16 engine，等同 trtexec
+     - 依結果決定做法：
+       - A 成功 → 做法一
+       - A 失敗、B 成功 → 做法一加上更多 onnxruntime 選項，或改走做法三
+       - A、B 都失敗 → 做法二
+   - **U2　程式改動（做法一：onnxruntime TensorRT EP 跑兩個網路）**
+     - 新增純邏輯模組 `execution_providers.py`：組出每個 session 的 provider 清單，TensorRT 那一項附上選項（FP16、workspace、engine 快取、timing 快取、形狀範圍）
+     - `centerpoint.py`：
+       - 新增 `tensorrt_input_ranges()`，從 `ModelParams` 推出兩個網路的形狀範圍：
+         - encoder：`1..max_pillars × 32 × F`，最常見值是 6000 和 `max_pillars` 取小的那個
+         - head：固定 `1×32×ny×nx`
+       - `CenterPoint` 多一個選填的 `tensorrt` 參數
+     - node：讀新參數；開始載入模型時記一行 log（每 10 s 最多一行），載入成功或失敗都附上耗時
+     - 還沒處理的風險：載入失敗時，node 每秒重試一次。換成 TensorRT 之後，每次重試都會重新建 engine，GPU 會被一直佔用。要不要加退避（backoff）等使用者決定
+     - params：`execution_providers` 改成 `[Tensorrt, CUDA, CPU]`，新增 `tensorrt_cache_dir`、`tensorrt_fp16`、`tensorrt_workspace_mb`
+     - 測試：`test/test_execution_providers.py`，以及 `test_centerpoint.py` 補上形狀範圍的測試
+     - README 的參數表、ARCHITECTURE.md（不進 git）
+     - 實作數量不增加：推論還是只有 onnxruntime 一套
+   - **U3　在 robot01 上驗證**
+     - provider 那行要出現 `TensorrtExecutionProvider`
+     - 總耗時跟 215 ms 比，GR3D 跟平均 87%、中位數 99% 比
+     - Point-LIO 不能跳 scan
+     - 同一份真實點雲用 CUDA FP32 和 TensorRT FP16 各跑一次，比較框的中心距離和分數差；最後請人站在前面再看一次
+   - 備選做法：
+     - 做法二：head 改用 FP16 版的 ONNX，在 CUDA EP 上跑
+     - 做法三：直接用 TensorRT Python API。推論的實作會變成兩套，要使用者放行
 2. **R4a　分段計時**（延後：看完 R4b 的效果再決定要不要做）
    - 為什麼：目前只知道總時間 215 ms。TensorRT 只能加速 ② encoder 和 ④ head；如果 CPU 那幾段才是大頭，換 TensorRT 的效果有限
    - 做什麼：
@@ -142,3 +166,30 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
   - 前面有 546 行 warning：`Device memory is insufficient to use tactic`，每次要 42–85 MB，但只拿得到 36–41 MB
   - robot01 裡 `cudaMemGetInfo` 回報還有 52 GB 可用，容器也沒有設記憶體上限
   - 推測：onnxruntime 給 TensorRT 的 workspace 上限太小。**還沒驗證**；明確設 `trt_max_workspace_size` 重試的那一步被使用者暫停了
+
+### R4b：TensorRT FP16 在 robot01 上（2026-12-04，`base` 模型，疊 3 個 scan，機器人靜止，畫面裡沒有人）
+
+- **head 建得出來了**：`tensorrt_workspace_mb: 4096` 之後，沒有再出現任何一行「記憶體不足」的 warning（U1 實驗 A 成立）
+- **第一次啟動**：建兩份 engine 共 **533.6 s**（約 9 分鐘）。這段時間 node 負責偵測訂閱的那條執行緒是卡住的。Point-LIO 這段時間沒有跳過任何 scan
+- **之後啟動**：直接從 `models/tensorrt_cache/` 載入，encoder 1.6 s、head 2.2 s。快取裡有兩份 engine：head 10.4 MB、encoder 229 KB
+- **同樣條件下比較兩個網路**（robotdog-ai 當時沒用 GPU，GR3D 閒置是 0%；合成輸入，各跑 50 次取中位數）：
+
+  | 網路 | CUDA FP32 | TensorRT FP16 |
+  |---|---|---|
+  | head | 98.5 ms（p90 100.1） | **32.1 ms**（p90 43.8） |
+  | encoder | 9.3 ms（p90 11.9） | 5.6 ms（p90 9.7） |
+
+  - 之前量到 head 用 CUDA FP32 要 163.5 ms，那時 robotdog-ai 佔了 GPU 約 45%。同一個網路，搶 GPU 時多花了約 65 ms
+- **node 整段**：每次偵測 103–107 ms；每 100 個 scan 做了 90–95 次，輸出約 9.2 Hz
+  - 兩個網路加起來約 38 ms，剩下約 65 ms 應該是 CPU 段（voxelize、scatter、decode、NMS、轉回 odom），還沒分段量過
+- **tegrastats**：偵測時 GR3D 平均 31%、中位數 15%，GPU+SOC 7.9 W，tj 71 °C；閒置時 GR3D 0%、3.6 W
+- **還不能下結論的地方**：
+  - 之前 CUDA 的 215 ms 是在 robotdog-ai 佔用 GPU 時量的，這次的 105 ms 不是，兩者條件不同
+  - FP16 的準確度還沒驗證
+- **有人站在機器人旁邊的測試**（使用者在場，各跑 20 s）：
+  - TensorRT FP16：170 幀，0 個框
+  - CUDA FP32：118 幀，0 個框
+  - 兩種精度都沒偵測到任何東西，**所以不是 FP16 造成的**
+  - 同一時間抓了一幀點雲：3 m 內有 16k 個點，四周都有東西，有好幾個方向從 0.5 m 處就有點（0.5 m 以內被 Point-LIO 的 `lidar_min_range` 濾掉了）
+  - README 的評估只涵蓋「站在空曠處的人」，人貼近機器人或周圍很雜亂的情況沒評估過
+- **停 node 比較慢**：用 TensorRT 時，對 launch 送 SIGINT 後，超過 15 s 才結束

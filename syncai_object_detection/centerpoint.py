@@ -18,9 +18,16 @@ import os
 import numpy as np
 import yaml
 
+from syncai_object_detection import execution_providers as ep
+
 # Fixed by the released models' training, not parameters of their yaml.
 MAX_POINTS_PER_PILLAR = 32
+PILLAR_CHANNELS = 32  # the encoder's output per pillar, the head's input channels
 CIRCLE_NMS_DIST = 0.5  # m, Autoware's circle_nms_dist_threshold
+
+# Pillars TensorRT tunes the encoder's kernels for; any count up to
+# max_pillars still runs. A guess for three stacked MID360 sweeps: speed only.
+TYPICAL_PILLARS = 6000
 
 # Columns of a box row.
 X, Y, Z, LENGTH, WIDTH, HEIGHT, YAW, SCORE, LABEL = range(9)
@@ -181,18 +188,36 @@ def circle_nms(boxes, dist=CIRCLE_NMS_DIST):
     return boxes[kept]
 
 
+def tensorrt_input_ranges(p):
+    """(encoder, head) input shapes TensorRT builds for: every pillar count, one fixed grid."""
+    nx, ny = p.grid
+    per_pillar = (MAX_POINTS_PER_PILLAR, p.encoder_features)
+    canvas = (1, PILLAR_CHANNELS, ny, nx)
+    encoder = ep.ShapeRange(
+        "input_features",
+        (1, *per_pillar),
+        (min(TYPICAL_PILLARS, p.max_pillars), *per_pillar),
+        (p.max_pillars, *per_pillar),
+    )
+    return encoder, ep.ShapeRange("spatial_features", canvas, canvas, canvas)
+
+
 class CenterPoint:
     """One model bundle (a directory with the two ONNX files and their yaml)."""
 
-    def __init__(self, model_dir, providers=("CPUExecutionProvider",)):
+    def __init__(self, model_dir, providers=("CPUExecutionProvider",), tensorrt=None):
+        """tensorrt: ep.TensorrtSettings, needed when providers name TensorRT."""
         import onnxruntime as ort  # here, so the numpy half imports without it
 
         self.params = ModelParams.load(model_dir)
+        encoder_range, head_range = tensorrt_input_ranges(self.params)
         self._encoder = ort.InferenceSession(
-            os.path.join(model_dir, "pts_voxel_encoder.onnx"), providers=list(providers)
+            os.path.join(model_dir, "pts_voxel_encoder.onnx"),
+            providers=ep.session_providers(providers, tensorrt, encoder_range),
         )
         self._head = ort.InferenceSession(
-            os.path.join(model_dir, "pts_backbone_neck_head.onnx"), providers=list(providers)
+            os.path.join(model_dir, "pts_backbone_neck_head.onnx"),
+            providers=ep.session_providers(providers, tensorrt, head_range),
         )
         self.providers = self._head.get_providers()
 
