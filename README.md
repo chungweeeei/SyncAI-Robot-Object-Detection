@@ -50,7 +50,7 @@ What a consumer can rely on:
 |---|---|---|
 | `cloud_topic` | `pointlio/body_cloud_dense` | relative, so it follows the namespace |
 | `model_dir` | `models/lidar_centerpoint/base` | a model bundle, relative to the cwd (the workspace root) |
-| `execution_providers` | `["CPUExecutionProvider"]` | onnxruntime's, in order of preference |
+| `execution_providers` | `["CUDAExecutionProvider", "CPUExecutionProvider"]` | onnxruntime's, in order of preference; one the installed onnxruntime lacks is skipped with a warning |
 | `score_threshold` | 0.35 | boxes under it are not published |
 | `num_past_frames` | 2 | scans stacked behind the newest |
 | `max_height` | 0.0 | drop points this far above the ground, m; 0 keeps all |

@@ -6,9 +6,15 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
 
 - 已完成：R0（兩個 repo 都開了 `research/gpu-inference` branch，筆記也建好了）
 - 已完成：R2，`syncai-robot-gpu` 已經 build 好，驗證通過（見「量測結果」）；改動 commit 在 Workspace 的同名 branch
-- 下一步：R3，換掉 robot01（動手前先問使用者）
+- 已完成：R3，robot01 已經換成 `syncai-robot-gpu`，nav stack 正常（見「量測結果」）
+- 已完成：`execution_providers` 改成 `[CUDA, CPU]`（params 和 README），讓 launch 直接用 CUDA 跑。onnxruntime 沒有 CUDA 時只發 warning，跑在 CPU 上（已在 robot01 實測），所以工作站播 bag 照樣能用
+- 已完成：用 CUDA provider 在 robot01 上跑了一次，GPU 這條路走得通（見「量測結果 / 初步」）
+- 進行中：R4b TensorRT FP16，分段計時（R4a）延後（使用者 2026-12-04 決定）。原因 3（cuDNN 一直重挑演算法）已經排除：encoder 沒有 Conv，head 的輸入大小是固定的
+- 下一步：查清楚 head 建 TensorRT engine 為什麼失敗（見「量測結果 / R4b 步驟 0」）。使用者要求暫停，等指示再繼續
+- 兩個 branch 都還沒 push：本機沒有 GitHub 憑證，由使用者處理
 - Branch：本 repo 和 Workspace 都是 `research/gpu-inference`
 - 原則：完全不碰 robotdog-ai 這個容器，也不在 host 上跑 GPU 測試；所有量測都在 robot01 容器裡做
+- 註解和 log 用英文，跟這個 repo 和 Workspace 的慣例一致（使用者 2026-12-04 決定）
 
 ## 要回答的問題
 
@@ -40,24 +46,31 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
 
 ## 單位
 
-1. **R2　建 GPU image（Workspace）**
-   - 做什麼：加 `dev-gpu` stage 和 `docker-compose.gpu.yml`，build 出 `syncai-robot-gpu`。
-     - 用的 onnxruntime-gpu wheel 是 jetson-ai-lab 的 1.23.0，有附 CUDA 和 TensorRT provider，用 hash 鎖定版本，並以 `--no-deps` 安裝，所以系統的 numpy 1.21.5 不會被換掉。
-   - 驗證：在 `--network none` 的一次性容器裡，`get_available_providers()` 要列出 TensorRT 和 CUDA，`import tensorrt` 要成功；dpkg 套件清單跟 `dev` 比只能多不能改。
-2. **R3　換掉 robot01（動手前先問使用者）**
-   - 做什麼：用 `docker compose -f docker-compose.robots.yml -f docker-compose.gpu.yml up -d robot01` 重建容器。nav stack 會中斷約一分鐘，機器人要先停好不動。
-   - 驗證：nav session 每個視窗的 log 都正常（`log/stack/robot01/*/current`）。
-3. **R4　本 repo 程式改動**
+1. **R4b　TensorRT FP16**（先做，使用者 2026-12-04 決定）
    - 做什麼：
-     - provider 選項由一個純函式組出（FP16、engine 快取、encoder 的形狀範圍）；
-     - params 加對應的鍵；
-     - log 改成分段計時、印出 providers；
-     - 補測試。
-   - 驗證：單元測試在 host 和 Mac 都通過。
-4. **R5　在 robot01 裡量測**
+     - 動手前先在 robot01 裡做一次不改程式的實驗：用合成的輸入比較 CUDA FP32 和 TensorRT FP16 的耗時，以及建 engine 要多久
+     - provider 選項由一個純函式產生，內容是 FP16、engine 快取，以及兩個 session 各自的形狀範圍：
+       - encoder：`num_voxels` 從 1 到 `max_voxel_size`
+       - head：ONNX 裡也宣告成動態，但實際上固定是 1×32×480×480
+     - params 加對應的鍵
+     - 補測試
+   - 驗證：
+     - 單元測試通過
+     - 在 robot01 上，總耗時和 GR3D 要跟「量測結果 / 初步」裡 CUDA 的數字並排比較
+     - FP16 的準確度不能掉（之前 17 人找到 15 人）
+2. **R4a　分段計時**（延後：看完 R4b 的效果再決定要不要做）
+   - 為什麼：目前只知道總時間 215 ms。TensorRT 只能加速 ② encoder 和 ④ head；如果 CPU 那幾段才是大頭，換 TensorRT 的效果有限
+   - 做什麼：
+     - `CenterPoint` 加 `detect_timed()`，回傳框和各段的耗時；`detect()` 改成呼叫它、只取框。管線還是只有一份，`eval_sweep` 和 `main()` 不用改
+     - 新增一個純邏輯模組，累積每次偵測的各段耗時，算出平均和 p95；node 的 `_report` 每 10 s 印一行
+     - 計時的段：stack、voxelize、encoder、scatter、head、decode、nms、publish、total
+   - 驗證：
+     - 新模組有單元測試，host 和 Mac 都要過
+     - 在 robot01 上跑，各段加總要接近 total
+3. **R5　在 robot01 裡量測**
    - 做什麼：下載模型；`colcon build --packages-select syncai_object_detection`；用 CPU 和 GPU 設定各跑一次 node，吃 robot01 自己 Point-LIO 的即時點雲；比對各段耗時、頻率、CPU 用量、GPU 使用率和溫度（tegrastats 只看，不碰 robotdog-ai）。
    - 驗證：對照表寫進本文件。
-5. **R6　收尾**
+4. **R6　收尾**
    - 做什麼：結論寫進本文件，branch 保留，由使用者決定去留。
 
 **備案**：如果 onnxruntime-gpu 裝不起來，改用 TensorRT Python API（`python3-libnvinfer` + `cuda-python`）。
@@ -81,3 +94,51 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
   - 多了 4 個 Fast DDS 套件，來自 11-23 的 Dockerfile 改動
   - 這些差異不是 GPU 造成的，換成現行的 `dev` 也一樣會有。不過 Workspace 的 `install/` 是用舊 image build 的，R3 要盯 nav 的 log
 - **build 時間**：兩次都從頭重建，各花 25 分鐘以上。原因是 `FROM ubuntu:22.04` 這個 tag 在兩次 build 之間指到了不同的 digest，cache 全部失效
+
+### R3：robot01 換成 GPU image（2026-12-04）
+
+- **換之前先預檢**：開一次性容器（`--network none`，Workspace 唯讀掛載），分別用舊 image 和新 image 對 `install/` 的 112 個 ELF 跑 `ldd -r`
+  - 兩邊的結果一行不差：新 image 沒有多出任何缺少的函式庫，也沒有多出任何未定義符號
+  - 兩邊都有的問題，全部出在 `install/` 裡殘留、nav session 不會載入的舊套件：`syncai_costmap_2d`、`syncai_map_server`、`libsyncai_dock_to_pose_action_bt_node.so`
+- **換完之後**（容器由使用者重建）：
+  - robot01 用的是 `syncai-robot-gpu`，`syncai-dev` 的 9 個視窗都在
+  - 這次啟動後的 log 裡，沒有任何 died、ERROR、FATAL 或 undefined symbol
+  - `lio_odom` 9.9 Hz，`map → robot01/base_link` 有值
+  - 在容器裡 onnxruntime 列得出 `[Tensorrt, CUDA, CPU]` 三個 provider
+- **注意**：在 Workspace 下不帶 `-f` 執行 `docker compose up -d`，robot01 會被重建回 `syncai-robot-base`
+
+### 初步：CUDA provider 在 robot01 上（2026-12-04，`base` 模型，疊 3 個 scan，機器人靜止）
+
+- node 載入時回報 `on ['CUDAExecutionProvider', 'CPUExecutionProvider']`
+- **偵測耗時**：每次 214–216 ms（整段 `detect()`，包含仍在 CPU 上的 voxelize、decode、NMS）；每 10 s 進來 100 個 scan，做了 46–47 次，所以輸出約 4.6 Hz。對照之前在 Mac 上用 CPU 是 0.35 s
+- **tegrastats**（host 上量，只看不碰）：
+
+  | | 偵測停止 | 偵測進行中 |
+  |---|---|---|
+  | GR3D（GPU 使用率） | 平均 45%，中位數 42% | 平均 87%，中位數 99% |
+  | CPU（12 核平均） | 57% | 59% |
+  | tj | 81.9 °C | 83.5 °C |
+  | GPU+SOC 功耗 | 21.3 W | 29.1 W |
+
+- Point-LIO 在偵測期間沒有跳過任何 scan
+- **還不知道 215 ms 花在哪一段**，要等 R4 的分段計時。可能的原因有三個，都還沒驗證：
+  - CPU 段本來就佔掉大部分時間
+  - GPU 跟 robotdog-ai 搶資源：偵測時 GPU 的使用率中位數已經到 99%
+  - encoder 每個 scan 的輸入大小都不同，cuDNN 可能每遇到一個新大小就重新挑一次演算法（已排除：encoder 沒有 Conv，head 的輸入大小是固定的）
+- **對 robotdog-ai 的影響**：偵測時 GPU 接近滿載，可能拖慢 robotdog-ai。依原則不碰它，所以這點沒有量
+
+### R4b 步驟 0：不改程式的實驗（2026-12-04，在 robot01 裡跑，用合成輸入，各跑 50 次）
+
+- 輸入：encoder 是 4000–8000 個 pillar 輪流餵，head 是 1×32×480×480
+- TensorRT 的設定：FP16、engine 快取、timing 快取，形狀範圍如「單位 / R4b」
+
+| 網路 | CUDA FP32 中位數 | TensorRT FP16 中位數 | 建 engine | 從快取載入 |
+|---|---|---|---|---|
+| encoder | 8.4 ms | 3.7 ms | 9.6 s | 3.9 s |
+| head | **163.5 ms** | 建 engine 失敗 | — | — |
+
+- **215 ms 大部分是 head**：用 CUDA FP32 跑，head 一次就要 163.5 ms
+- **head 建 engine 失敗**：錯誤是 `Could not find any implementation for node Conv_0 + Relu_1`
+  - 前面有 546 行 warning：`Device memory is insufficient to use tactic`，每次要 42–85 MB，但只拿得到 36–41 MB
+  - robot01 裡 `cudaMemGetInfo` 回報還有 52 GB 可用，容器也沒有設記憶體上限
+  - 推測：onnxruntime 給 TensorRT 的 workspace 上限太小。**還沒驗證**；明確設 `trt_max_workspace_size` 重試的那一步被使用者暫停了

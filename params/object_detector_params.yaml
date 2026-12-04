@@ -18,9 +18,11 @@
     # the G23's indoor scans and costs twice the time (README, "What it finds").
     model_dir: "models/lidar_centerpoint/base"
 
-    # onnxruntime's, in order of preference. CPU is for bag replays on a
-    # workstation only: on the robot the CPU is Point-LIO's.
-    execution_providers: ["CPUExecutionProvider"]
+    # onnxruntime's, in order of preference. CPU last: on the robot the CPU is
+    # Point-LIO's; an onnxruntime without CUDA (a workstation's) skips it with
+    # a warning and runs on the CPU. No TensorRT: the encoder's input changes
+    # size every scan, and with no shape range its engine is rebuilt for each.
+    execution_providers: ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     # A box under this is not published. 0.35 is what the model's own bundle
     # ships for every class and range.
