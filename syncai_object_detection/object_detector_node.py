@@ -18,7 +18,7 @@ import time
 import numpy as np
 import rclpy
 from rclpy.duration import Duration
-from rclpy.executors import ExternalShutdownException
+from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
 from rclpy.qos import qos_profile_sensor_data
@@ -55,8 +55,9 @@ class ObjectDetector(Node):
             )
 
         self._tf = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
-        # Its own thread, so a lookup can wait for a transform inside a callback.
-        self._tf_listener = tf2_ros.TransformListener(self._tf, self, spin_thread=True)
+        # Its subscriptions are in a reentrant group of their own, which main()'s
+        # second executor thread serves while _on_cloud waits for a transform.
+        self._tf_listener = tf2_ros.TransformListener(self._tf, self)
         self._pub = self.create_publisher(Detection3DArray, "detected_objects", 10)
 
         self._lock = threading.Condition()
@@ -67,7 +68,9 @@ class ObjectDetector(Node):
         self._stats = [0, 0, 0.0, 0, time.monotonic()]  # scans in, detected, seconds, boxes, since
 
         self.create_timer(1.0, self._watch_subscribers)
-        threading.Thread(target=self._detect_loop, daemon=True).start()
+        self._stop = threading.Event()
+        self._worker = threading.Thread(target=self._detect_loop, daemon=True)
+        self._worker.start()
         self.get_logger().info(
             f"idle until detected_objects has a subscriber (model '{self._model_dir}', "
             f"lidar_height {self._lidar_height} m, {num_past} past frames)"
@@ -142,11 +145,18 @@ class ObjectDetector(Node):
             self._stats[0] += 1
             self._lock.notify()
 
+    def stop(self):
+        """End the worker; before the interpreter goes, or it dies inside the network."""
+        self._stop.set()
+        with self._lock:
+            self._lock.notify()
+        self._worker.join(timeout=5.0)
+
     def _detect_loop(self):
-        while rclpy.ok():
+        while not self._stop.is_set():
             with self._lock:
                 if self._pending is None:
-                    self._lock.wait(timeout=1.0)  # a timeout, to see the shutdown
+                    self._lock.wait(timeout=1.0)
                 if self._pending is None or self._model is None:
                     continue
                 stamp, R_ob, t_ob = self._pending
@@ -204,12 +214,18 @@ class ObjectDetector(Node):
 def main():
     rclpy.init()
     node = ObjectDetector()
+    # Two threads: one for the scans and the watch timer, one for /tf.
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
-        node.destroy_node()
+        # No destroy_node(): the process is ending, and a second Ctrl-C (a
+        # terminal sends one, the launch another) would land in it.
+        node.stop()
+        executor.shutdown(timeout_sec=2.0)
         rclpy.try_shutdown()
 
 
