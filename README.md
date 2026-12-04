@@ -3,8 +3,9 @@
 The ROS 2 (Humble) package `syncai_object_detection`: 3D boxes of people and
 vehicles from the robot's LiDAR. One node, `object_detector`, runs a
 CenterPoint (pillars) network on Point-LIO's dense scan and, for every scan
-with a person in it, publishes each detection's class, score, position, heading
-and size.
+with a person within 5 m of the robot, publishes each detection's class, score,
+position, heading and size. People are tracked: each keeps an id and is turned
+the way they walk.
 
 **Status: under evaluation.** The weights are trained on driving data (a
 spinning lidar on a car roof, outdoors); how far they hold on a MID360 at knee
@@ -19,24 +20,35 @@ package is cloned into the Workspace's `src/` by hand and no session starts it.
 |---|---|---|---|
 | Subscribes | `pointlio/body_cloud_dense` | `sensor_msgs/PointCloud2` | Point-LIO's dense, deskewed scan in its body frame. Only while `detected_objects` has a subscriber |
 | TF | `<robot_id>/pointlio_odom` ← the cloud's frame | | at each scan's stamp, to level the scan and stack past ones |
-| Publishes | `detected_objects` | `vision_msgs/Detection3DArray` | in `<robot_id>/pointlio_odom`, stamped as the scan; only the scans with a box of `publish_trigger_classes` (`PEDESTRIAN`) |
+| Publishes | `detected_objects` | `vision_msgs/Detection3DArray` | in `<robot_id>/pointlio_odom`, stamped as the scan; only the boxes within `publish_max_range` (5 m), and only the scans with a box of `publish_trigger_classes` (`PEDESTRIAN`) among them |
 
 Each `Detection3D` carries one result: `hypothesis.class_id` is the model's own
 class name (`CAR`, `TRUCK`, `BUS`, `BICYCLE`, `PEDESTRIAN`), `hypothesis.score`
 its confidence. `bbox.center` is the box's centre with its heading as a yaw-only
 orientation; `bbox.size` is x = length (along the heading), y = width,
-z = height. `id` is empty.
+z = height.
+
+**A person's heading is the way they walk, not the model's.** The model's own
+yaw for a person flips front to back from scan to scan (on robot01 a person
+standing still had a quarter to a third of their boxes turned by 180°), so
+the boxes of `publish_trigger_classes` are tracked and each is turned along
+its track's smoothed velocity. A person who stops keeps the heading they came
+with, whichever way they then turn on the spot. **One who has not walked yet
+has no heading**: their box has yaw 0 and a square footprint (length = width),
+which is how to tell. `id` is the track's number, the same from scan to scan
+while the person stays detected (a new one after 3 s unseen), and empty for
+every other class, whose yaw is the model's.
 
 What a consumer can rely on:
 
-- **Only the scans with a person are published**, with every box of theirs: a
-  scan is sent when one of its boxes is of `publish_trigger_classes`
-  (`PEDESTRIAN`), and a scan without one sends nothing, not an empty array.
-  So no message means no one in view *or* a node that has stopped, and a
-  consumer clears the boxes it shows by their age. Gaps of a few scans
-  between two with the same person are common: a person 11 to 15 m away is
-  boxed in about half the scans. Pick the people out by `class_id`; the
-  other classes come along.
+- **Only what is near, and only the scans with a person**: boxes further
+  than `publish_max_range` (5 m, horizontal, from under the lidar) are
+  dropped, and a scan is sent when one of the boxes left is of
+  `publish_trigger_classes` (`PEDESTRIAN`). A scan without one sends nothing,
+  not an empty array. So no message means no one within range *or* a node
+  that has stopped, and a consumer clears the boxes it shows by their age;
+  a scan or two without the person between two with them is common. Pick
+  the people out by `class_id`; the other classes within range come along.
 - **Idle until someone listens.** With no subscriber on `detected_objects` the
   node holds no cloud subscription (Point-LIO then skips the dense scan's
   deskew) and runs nothing; the model is loaded at the first subscriber. So it
@@ -44,9 +56,10 @@ What a consumer can rely on:
 - **The newest scan only.** Every scan is taken in and stacked, but a network
   slower than the lidar detects on the newest one and skips the rest; the rate
   of `detected_objects` is at most the network's, not the lidar's.
-- **No tracking.** Nothing ties a box to the one before it: no id, no velocity,
-  no "moving" or "parked". The boxes are for display; nothing here feeds
-  navigation.
+- **Tracking is for people only, and simple**: nearest match to where each
+  track is expected, no Kalman filter, no velocity published. Two people who
+  cross within `track_match_distance` of each other can swap ids. The boxes
+  are for display; nothing here feeds navigation.
 
 ### Parameters
 
@@ -62,6 +75,11 @@ What a consumer can rely on:
 | `tensorrt_fp16` | true | TensorRT in half precision |
 | `tensorrt_workspace_mb` | 4096 | MiB of scratch memory TensorRT may use to build and run an engine |
 | `publish_trigger_classes` | `["PEDESTRIAN"]` | a scan is published only when one of its boxes is of these classes, named as in the model's `ml_package.param.yaml`; a name the model does not have stops the model from loading, with an error logged |
+| `publish_max_range` | 5.0 | boxes further than this from the robot are not published, m |
+| `track_match_distance` | 0.6 | a person's box further than this from where a track is expected starts a new track, m |
+| `track_max_missed_seconds` | 3.0 | a track with no box for this long is dropped; long, because a person close to the robot loses their box for seconds at a time |
+| `track_velocity_time_constant` | 0.5 | smoothing of a track's velocity, s |
+| `track_moving_speed` | 0.3 | under this speed a person is standing and keeps their last heading, m/s |
 | `score_threshold` | 0.35 | boxes under it are not published |
 | `num_past_frames` | 2 | scans stacked behind the newest |
 | `max_height` | 0.0 | drop points this far above the ground, m; 0 keeps all |
@@ -162,7 +180,8 @@ under OrbStack), which is for replays on a workstation.
 
 `tools/replay_bag.sh` plays a recorded bag's raw lidar and IMU through
 Point-LIO and the node, and records the dense scans, `/tf` and the node's
-boxes (the scans with a person only). `tools/eval_sweep.py` then runs the node's own core on those scans for
+boxes (the scans with a person within range only; `eval_sweep.py --max-range`
+must be the node's `publish_max_range`). `tools/eval_sweep.py` then runs the node's own core on those scans for
 every combination of model, stacked scans and ceiling crop, and writes a CSV of
 boxes, one picture per evaluated scan (the camera frame with the boxes
 projected, beside the top view) and a video of a stretch. It needs the original
@@ -188,7 +207,9 @@ uv run --with numpy --with pyyaml --with pytest python -m pytest test
 ```
 
 `test/test_centerpoint.py` (pillars, scatter, decoding, NMS against hand-worked
-numbers, TensorRT's input ranges, the classes that trigger publishing), `test/test_cloud_frames.py` (the level
+numbers, TensorRT's input ranges, the classes that trigger publishing, the
+range mask and the headings written into boxes), `test/test_tracking.py` (the
+people tracker on walked, stood, stopped and crossing paths), `test/test_cloud_frames.py` (the level
 frame, the sweep stack) and `test/test_execution_providers.py` (the provider
 list onnxruntime is handed, TensorRT's options) need neither ROS nor weights. The decoding as a whole is checked by eye on a
 driving scan: `python -m syncai_object_detection.centerpoint <kitti .bin>

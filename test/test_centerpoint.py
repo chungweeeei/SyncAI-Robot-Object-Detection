@@ -146,6 +146,7 @@ def test_has_labels():
     assert cp.has_labels(box_rows(4, 0), pedestrian)  # a person and a car
     assert not cp.has_labels(box_rows(0, 3), pedestrian)  # a car and a bicycle
     assert not cp.has_labels(np.zeros((0, 9)), pedestrian)  # nothing detected
+    assert cp.rows_with_labels(box_rows(4, 0, 4), pedestrian).tolist() == [0, 2]
 
 
 def test_has_labels_matches_a_box_by_box_check_on_random_scans():

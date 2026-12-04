@@ -9,9 +9,13 @@ Scans are taken in by the subscription and detected on by a worker thread, on
 the newest one only, so a network slower than the lidar still stacks every
 sweep and drops detections, not sweeps.
 
-A scan's boxes, every class of them, are published only when one of them is
-of `publish_trigger_classes` (people). A scan without one sends nothing, so a
-consumer clears what it shows by its age.
+Only the boxes within `publish_max_range` of the robot are published, and a
+scan's only when one of them is of `publish_trigger_classes` (people). A scan
+without one sends nothing, so a consumer clears what it shows by its age.
+
+People are tracked from scan to scan (tracking.py): the model's own yaw for a
+person flips front to back, so their box is turned the way they walk and
+carries the track's id.
 """
 
 from dataclasses import dataclass
@@ -36,6 +40,7 @@ from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithP
 from syncai_object_detection import centerpoint as cp
 from syncai_object_detection import cloud_frames as cf
 from syncai_object_detection import execution_providers as ep
+from syncai_object_detection import tracking
 
 REPORT_PERIOD = 10.0  # s between "how it is going" log lines
 
@@ -66,6 +71,13 @@ class ObjectDetector(Node):
             workspace_bytes=declare("tensorrt_workspace_mb", 4096).value << 20,
         )
         self._trigger_classes = declare("publish_trigger_classes", ["PEDESTRIAN"]).value
+        self._max_range = declare("publish_max_range", 5.0).value
+        tracker_settings = tracking.TrackerSettings(
+            match_distance=declare("track_match_distance", 0.6).value,
+            max_missed_seconds=declare("track_max_missed_seconds", 3.0).value,
+            velocity_time_constant=declare("track_velocity_time_constant", 0.5).value,
+            moving_speed=declare("track_moving_speed", 0.3).value,
+        )
         self._score = declare("score_threshold", 0.35).value
         self._max_height = declare("max_height", 0.0).value
         self._tf_timeout = declare("transform_tolerance", 0.2).value
@@ -87,6 +99,7 @@ class ObjectDetector(Node):
 
         self._lock = threading.Condition()
         self._sweeps = cf.SweepBuffer(num_past)
+        self._tracker = tracking.Tracker(tracker_settings)
         self._pending = None  # (stamp msg, R_odom_body, t_odom_body) of the newest scan
         self._model = None
         self._trigger_labels = None  # publish_trigger_classes in the model's numbering
@@ -100,7 +113,8 @@ class ObjectDetector(Node):
         self.get_logger().info(
             f"idle until detected_objects has a subscriber (model '{self._model_dir}', "
             f"lidar_height {self._lidar_height} m, {num_past} past frames, "
-            f"publishing scans with {self._trigger_classes})"
+            f"publishing scans with {self._trigger_classes} within {self._max_range} m, "
+            f"{tracker_settings})"
         )
 
     def _watch_subscribers(self):
@@ -120,6 +134,7 @@ class ObjectDetector(Node):
             self._sub = None
             with self._lock:
                 self._sweeps.clear()
+                self._tracker.clear()
                 self._pending = None
             self.get_logger().info("no subscriber left on detected_objects: stopped")
 
@@ -206,11 +221,26 @@ class ObjectDetector(Node):
                 R, t, yaw = cf.level_from_odom(R_ob, t_ob, self._lidar_height)
                 points = self._sweeps.stacked(R, t, self._max_height)
             started = time.monotonic()
-            boxes = cf.boxes_to_odom(model.detect(points, self._score), R, t, yaw)
+            level_boxes = model.detect(points, self._score)
+            # Judged in the level frame, whose origin is on the ground under the lidar.
+            near = cp.within_range(level_boxes, self._max_range)
+            boxes = cf.boxes_to_odom(level_boxes, R, t, yaw)
+            # Every person is tracked, so one walking into range already has a heading.
+            people = cp.rows_with_labels(boxes, trigger_labels)
+            with self._lock:
+                ids, headings = self._tracker.update(
+                    stamp.sec + stamp.nanosec * 1e-9, boxes[people, :2]
+                )
+            track_ids = np.zeros(len(boxes), dtype=np.int64)
+            track_ids[people] = ids
+            boxes = cp.set_headings(boxes, people, headings)[near]
+            track_ids = track_ids[near]
             published = cp.has_labels(boxes, trigger_labels)
             if published:
                 try:
-                    self._pub.publish(self._to_msg(stamp, boxes, model.params.class_names))
+                    self._pub.publish(
+                        self._to_msg(stamp, boxes, track_ids, model.params.class_names)
+                    )
                 except Exception:  # the context went down under a detection in flight
                     if rclpy.ok():
                         raise
@@ -229,17 +259,20 @@ class ObjectDetector(Node):
         self.get_logger().info(
             f"last {elapsed:.0f} s: {s.scans_in} scans in, {s.detected} detected on "
             f"({1000 * s.detect_seconds / s.detected:.0f} ms each, {points} points in the last), "
-            f"{s.boxes} boxes, {s.published} scans published (with {self._trigger_classes})"
+            f"{s.boxes} boxes within {self._max_range} m, {s.published} scans published "
+            f"(with {self._trigger_classes})"
         )
         self._stats = ReportWindow(time.monotonic())
 
-    def _to_msg(self, stamp, boxes, class_names):
+    def _to_msg(self, stamp, boxes, track_ids, class_names):
+        """track_ids: one per box, 0 for a box that is not tracked."""
         out = Detection3DArray()
         out.header.stamp = stamp
         out.header.frame_id = self._odom_frame
-        for b in boxes:
+        for b, track_id in zip(boxes, track_ids):
             det = Detection3D()
             det.header = out.header
+            det.id = str(track_id) if track_id else ""
             centre = det.bbox.center
             centre.position.x, centre.position.y, centre.position.z = (float(c) for c in b[:3])
             centre.orientation.z = math.sin(b[cp.YAW] / 2)

@@ -258,6 +258,9 @@ def main():
         help="the settings the node ran with, for the comparison with its boxes",
     )
     ap.add_argument("--check", type=int, default=20, help="node messages to compare")
+    ap.add_argument(
+        "--max-range", type=float, default=5.0, help="the node's publish_max_range in the run"
+    )
     ap.add_argument("--body-link", default="lidar_top_imu", help="URDF link of the LIO body")
     ap.add_argument("--camera-link", default="camera_optical_frame")
     args = ap.parse_args()
@@ -387,7 +390,10 @@ def main():
 
                 if check and name == args.node_config:
                     node_checked += 1
-                    mine = cf.boxes_to_odom(shown, R, t, yaw)
+                    # The node publishes only the boxes within its publish_max_range.
+                    mine = cf.boxes_to_odom(
+                        shown[cp.within_range(shown, args.max_range)], R, t, yaw
+                    )
                     theirs = node_boxes[t_ns]
                     if len(mine) != len(theirs):
                         node_diffs.append(math.inf)

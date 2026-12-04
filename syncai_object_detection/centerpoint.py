@@ -199,9 +199,14 @@ def class_labels(class_names, wanted):
     return tuple(class_names.index(name) for name in wanted)
 
 
+def rows_with_labels(boxes, labels):
+    """The indices of the box rows that carry one of labels."""
+    return np.flatnonzero(np.isin(boxes[:, LABEL], labels))
+
+
 def has_labels(boxes, labels):
     """Whether any box row carries one of labels."""
-    return bool(np.isin(boxes[:, LABEL], labels).any())
+    return len(rows_with_labels(boxes, labels)) > 0
 
 
 def within_range(boxes, max_range):

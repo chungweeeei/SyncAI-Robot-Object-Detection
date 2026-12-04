@@ -46,6 +46,30 @@
     # that a typo cannot keep detected_objects silent for good.
     publish_trigger_classes: ["PEDESTRIAN"]
 
+    # Boxes further than this from the robot are not published, m: horizontal,
+    # from the ground under the lidar to the box's centre. A scan is published
+    # when a box of publish_trigger_classes is left within it. Past ~10 m a
+    # person is boxed in only some of the scans.
+    publish_max_range: 5.0
+
+    # The tracker of publish_trigger_classes' boxes (people), which gives each
+    # its id and turns it the way it walks; the model's own yaw for a person
+    # flips front to back. First values from robot01's jitter (a standing
+    # person's box centre moves ~3 cm between scans), not tuned.
+    # A box further than this from where a track is expected is a new track, m.
+    track_match_distance: 0.6
+    # A track with no box for this long is dropped, s. On robot01 a person
+    # within ~2 m lost their box for 1.0 to 2.8 s at a time (7 times in 35 s);
+    # at 0.5 each gap gave them a new id and no heading. The cost: someone
+    # appearing within track_match_distance of where a person left, inside
+    # this time, takes over their id and heading.
+    track_max_missed_seconds: 3.0
+    # Time constant of a track's velocity smoothing, s.
+    track_velocity_time_constant: 0.5
+    # Under this smoothed speed a person is standing and keeps the heading
+    # they last walked with, m/s.
+    track_moving_speed: 0.3
+
     # A box under this is not published. 0.35 is what the model's own bundle
     # ships for every class and range.
     score_threshold: 0.35

@@ -21,8 +21,9 @@ import numpy as np
 class TrackerSettings:
     # A detection further than this from where a track is expected starts a new track, m.
     match_distance: float = 0.6
-    # A track not detected for this long is dropped, s.
-    max_missed_seconds: float = 0.5
+    # A track not detected for this long is dropped, s. A person close to the robot goes
+    # undetected for 1 to 3 s at a time, and a new track starts without a heading.
+    max_missed_seconds: float = 3.0
     # Time constant of the velocity's smoothing, s: box centres jitter by centimetres.
     velocity_time_constant: float = 0.5
     # Under this smoothed speed a person is standing and keeps their last heading, m/s.

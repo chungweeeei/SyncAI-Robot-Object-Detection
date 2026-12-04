@@ -47,14 +47,27 @@ def test_a_person_who_stops_keeps_the_heading_they_came_with():
 
 
 def test_missed_scans_keep_the_id_and_a_long_gap_starts_a_new_one():
-    path = walk((0.0, 0.0), (1.0, 0.0), 40)
+    path = walk((0.0, 0.0), (1.0, 0.0), 70)
     tracker = tracking.Tracker()
     seen = {}
-    for step in list(range(10)) + list(range(13, 20)) + list(range(30, 40)):
+    for step in list(range(10)) + list(range(13, 20)) + list(range(60, 70)):
         ids, _ = tracker.update(100.0 + step * PERIOD, path[step][None, :])
         seen[step] = int(ids[0])
     assert seen[13] == seen[9]  # three scans missed, 0.4 s
-    assert seen[30] != seen[19]  # 1.1 s gone: over max_missed_seconds
+    assert seen[60] != seen[19]  # 4.1 s gone: over max_missed_seconds
+
+
+def test_a_person_standing_unseen_for_two_seconds_keeps_id_and_heading():
+    # What robot01 showed: a person close to the robot loses their box for 1 to 3 s.
+    came = walk((0.0, 0.0), (0.0, 1.0), 20)
+    tracker = tracking.Tracker()
+    for step, xy in enumerate(came):
+        ids, headings = tracker.update(100.0 + step * PERIOD, xy[None, :])
+    for step in range(20, 30):  # stopped, the velocity dies away
+        tracker.update(100.0 + step * PERIOD, came[-1][None, :])
+    again, heading = tracker.update(100.0 + 50 * PERIOD, came[-1][None, :] + 0.05)
+    assert again[0] == ids[0]
+    assert math.isclose(heading[0], math.pi / 2, abs_tol=math.radians(5))
 
 
 def test_two_people_side_by_side_keep_their_own_ids():
