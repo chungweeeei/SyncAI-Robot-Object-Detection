@@ -159,6 +159,48 @@ def test_has_labels_matches_a_box_by_box_check_on_random_scans():
         assert cp.has_labels(boxes, labels) == expected
 
 
+def test_within_range_measures_in_x_and_y_only():
+    boxes = np.zeros((4, 9))
+    boxes[:, :3] = [[3.0, 4.0, 9.0], [3.0, 4.1, 0.0], [-5.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    assert cp.within_range(boxes, 5.0).tolist() == [True, False, True, True]
+    assert cp.within_range(np.zeros((0, 9)), 5.0).tolist() == []
+
+
+def test_set_headings_turns_the_rows_and_squares_the_unknown():
+    boxes = np.array(
+        [
+            [1.0, 0.0, 0.9, 0.6, 0.7, 1.7, 2.0, 0.9, 4.0],  # a person who walks
+            [2.0, 0.0, 0.9, 4.5, 1.9, 1.5, 0.3, 0.8, 0.0],  # a car: not in rows
+            [3.0, 0.0, 0.9, 0.6, 0.7, 1.7, -1.0, 0.7, 4.0],  # a person who never walked
+        ]
+    )
+    out = cp.set_headings(boxes, [0, 2], [1.5, math.nan])
+    assert out[0].tolist() == [1.0, 0.0, 0.9, 0.6, 0.7, 1.7, 1.5, 0.9, 4.0]
+    assert out[1].tolist() == boxes[1].tolist()
+    assert out[2].tolist() == [3.0, 0.0, 0.9, 0.7, 0.7, 1.7, 0.0, 0.7, 4.0]
+    assert boxes[0, cp.YAW] == 2.0  # the input is not written to
+    assert cp.set_headings(boxes, [], []).tolist() == boxes.tolist()
+
+
+def test_set_headings_matches_a_row_by_row_rule_on_random_boxes():
+    rng = np.random.default_rng(4)
+    for _ in range(500):
+        boxes = rng.uniform(0.1, 5.0, size=(rng.integers(0, 12), 9))
+        rows = np.flatnonzero(rng.random(len(boxes)) < 0.5)
+        headings = np.where(rng.random(len(rows)) < 0.5, math.nan, rng.uniform(-3, 3, len(rows)))
+        out = cp.set_headings(boxes, rows, headings)
+        for i, box in enumerate(boxes):
+            expected = box.copy()
+            if i in rows:
+                heading = headings[list(rows).index(i)]
+                if math.isnan(heading):
+                    expected[cp.YAW] = 0.0
+                    expected[cp.LENGTH] = expected[cp.WIDTH] = max(box[cp.LENGTH], box[cp.WIDTH])
+                else:
+                    expected[cp.YAW] = heading
+            assert out[i].tolist() == expected.tolist()
+
+
 def test_tensorrt_ranges_cover_every_pillar_count_and_the_whole_grid():
     wide = cp.ModelParams(
         **{**P9.__dict__, "range_min": (-8.0, -4.0, -4.0), "range_max": (8.0, 4.0, 6.0)}

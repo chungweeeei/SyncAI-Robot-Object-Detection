@@ -204,6 +204,29 @@ def has_labels(boxes, labels):
     return bool(np.isin(boxes[:, LABEL], labels).any())
 
 
+def within_range(boxes, max_range):
+    """Which box rows [M] have their centre within max_range of the frame's origin, in x and y."""
+    return np.hypot(boxes[:, X], boxes[:, Y]) <= max_range
+
+
+def set_headings(boxes, rows, headings):
+    """
+    A copy of boxes with rows' yaw replaced by headings (rad), one per row.
+
+    A nan heading is "not known": the row's yaw becomes 0 and its length and
+    width the larger of the two, a square, which is how a consumer tells.
+    """
+    out = np.array(boxes, dtype=np.float64)
+    rows = np.asarray(rows, dtype=np.int64)
+    headings = np.asarray(headings, dtype=np.float64)
+    unknown = rows[np.isnan(headings)]
+    out[rows, YAW] = np.nan_to_num(headings, nan=0.0)
+    out[unknown, LENGTH] = out[unknown, WIDTH] = np.maximum(
+        boxes[unknown, LENGTH], boxes[unknown, WIDTH]
+    )
+    return out
+
+
 def tensorrt_input_ranges(p):
     """(encoder, head) input shapes TensorRT builds for: every pillar count, one fixed grid."""
     nx, ny = p.grid

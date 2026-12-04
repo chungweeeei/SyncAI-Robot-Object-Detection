@@ -3,8 +3,8 @@
 ## 目前做到哪
 
 - 已完成：U1，`tracking.py` 和測試，pytest 33 個全過
-- 進行中：U2（範圍遮罩、寫入朝向的純函式）
-- 未開始：U3（node、params、README、eval_sweep）
+- 已完成：U2，`within_range`、`set_headings` 和測試，pytest 36 個全過
+- 進行中：U3（node、params、README、eval_sweep）
 - Branch：`feature/gpu-inference`
 
 ## 決定（使用者 2026-12-04）
@@ -55,5 +55,4 @@
 
 | 單位 | 內容 | 驗證 |
 |---|---|---|
-| U2 | `centerpoint.py`：`within_range(boxes, max_range)`、`set_headings(boxes, rows, headings)` | pytest：手算案例＋隨機對照 |
 | U3 | node 接上、四個追蹤參數＋`publish_max_range`、訊息 `id`、log、params、README、ARCHITECTURE.md；`eval_sweep` 比對時套同一個 R | pytest；robot01 實測：橫向走過看框的方向、停下、一開始就站著、走出 5 m topic 安靜 |
