@@ -18,7 +18,7 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
   - 比較 FP16 和 FP32 的準確度：同一個場景各跑一次
   - 在 robotdog-ai 有用 GPU 的時候再量一次
   - 現在每次偵測約 105 ms，其中兩個網路只佔約 38 ms，剩下大多在 CPU 段，R4a 分段計時值得做了
-- 兩個 branch 都還沒 push：本機沒有 GitHub 憑證，由使用者處理
+- 兩個 branch 都已 push 到 GitHub。Workspace 的 remote 還是 HTTPS，本機沒有 HTTPS 憑證，所以是直接 push 到它的 SSH 網址
 - Branch：本 repo 和 Workspace 都是 `research/gpu-inference`
 - 原則：完全不碰 robotdog-ai 這個容器，也不在 host 上跑 GPU 測試；所有量測都在 robot01 容器裡做
 - 註解和 log 用英文，跟這個 repo 和 Workspace 的慣例一致（使用者 2026-12-04 決定）
