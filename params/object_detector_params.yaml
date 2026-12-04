@@ -14,8 +14,9 @@
     # A model bundle: pts_voxel_encoder.onnx, pts_backbone_neck_head.onnx and
     # their ml_package.param.yaml (scripts/download_models.sh). Relative to the
     # node's cwd, the workspace root. base: 0.32 m pillars to 76.8 m;
-    # short_range: 0.16 m pillars to 51.2 m.
-    model_dir: "models/lidar_centerpoint/short_range"
+    # short_range: 0.16 m pillars to 51.2 m, which found far fewer people on
+    # the G23's indoor scans and costs twice the time (README, "What it finds").
+    model_dir: "models/lidar_centerpoint/base"
 
     # onnxruntime's, in order of preference. CPU is for bag replays on a
     # workstation only: on the robot the CPU is Point-LIO's.
@@ -26,12 +27,14 @@
     score_threshold: 0.35
 
     # Scans before the newest one stacked into the network's input, each point
-    # with how far behind it is. A MID360 scan alone is ~7.5 k points here.
+    # with how far behind it is. A MID360 scan alone is ~8 k points here, and
+    # three stacked found more people than one (README, "What it finds").
     num_past_frames: 2
 
     # Points higher than this above the ground are dropped before the network,
     # m; 0 keeps all. For ceilings, which the driving data it was trained on
-    # does not have.
+    # does not have -- but a 2.5 m crop found no more people indoors and drew
+    # more vehicle boxes on furniture, so it stays off.
     max_height: 0.0
 
     # How long a scan waits for Point-LIO's transform at its stamp, s. The two

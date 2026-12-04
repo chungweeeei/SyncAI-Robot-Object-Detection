@@ -195,9 +195,12 @@ def draw_camera(image, camera, T_cam_level, points, boxes, class_names):
         uv = camera.project(pc).astype(int)
         ok = (uv[:, 0] >= 0) & (uv[:, 0] < w) & (uv[:, 1] >= 0) & (uv[:, 1] < h)
         depth = np.clip(pc[ok, 2] / 15.0, 0, 1)
-        image[uv[ok, 1], uv[ok, 0]] = np.column_stack(
-            [255 * (1 - depth), 255 * depth, np.full(len(depth), 60)]
-        ).astype(np.uint8)
+        colour = np.column_stack([255 * (1 - depth), 255 * depth, np.full(len(depth), 60)]).astype(
+            np.uint8
+        )
+        for du in (0, 1, 2):  # 3 x 3 px dots: one pixel does not show at 1280 x 720
+            for dv in (0, 1, 2):
+                image[np.minimum(uv[ok, 1] + dv, h - 1), np.minimum(uv[ok, 0] + du, w - 1)] = colour
     for box in boxes:
         corners = to_cam(box_corners(box))
         if corners[:, 2].min() < 0.2:
@@ -245,13 +248,13 @@ def main():
         metavar=("START", "LENGTH"),
         help="s from the first scan: every scan of it, as a video",
     )
-    ap.add_argument("--clip-configs", nargs="+", default=["short_range_f3_full"])
+    ap.add_argument("--clip-configs", nargs="+", default=["base_f3_full"])
     ap.add_argument("--lidar-height", type=float, default=0.481, help="the G23's")
     ap.add_argument("--score", type=float, default=0.35, help="boxes drawn and counted")
     ap.add_argument("--csv-score", type=float, default=0.1, help="boxes written to the CSV")
     ap.add_argument(
         "--node-config",
-        default="short_range_f3_full",
+        default="base_f3_full",
         help="the settings the node ran with, for the comparison with its boxes",
     )
     ap.add_argument("--check", type=int, default=20, help="node messages to compare")

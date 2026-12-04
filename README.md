@@ -6,9 +6,9 @@ CenterPoint (pillars) network on Point-LIO's dense scan and publishes each
 detection's class, score, position, heading and size.
 
 **Status: under evaluation.** The weights are trained on driving data (a
-spinning lidar on a car roof, outdoors); whether they hold on a MID360 at knee
-height indoors is what `tools/` measures. The package is cloned into the
-Workspace's `src/` by hand and no session starts it.
+spinning lidar on a car roof, outdoors); how far they hold on a MID360 at knee
+height is what `tools/` measures ("What it finds" has the first answer). The
+package is cloned into the Workspace's `src/` by hand and no session starts it.
 
 ## The node
 
@@ -49,7 +49,7 @@ What a consumer can rely on:
 | Parameter | Default | |
 |---|---|---|
 | `cloud_topic` | `pointlio/body_cloud_dense` | relative, so it follows the namespace |
-| `model_dir` | `models/lidar_centerpoint/short_range` | a model bundle, relative to the cwd (the workspace root) |
+| `model_dir` | `models/lidar_centerpoint/base` | a model bundle, relative to the cwd (the workspace root) |
 | `execution_providers` | `["CPUExecutionProvider"]` | onnxruntime's, in order of preference |
 | `score_threshold` | 0.35 | boxes under it are not published |
 | `num_past_frames` | 2 | scans stacked behind the newest |
@@ -80,6 +80,24 @@ odom frame turned by the body's yaw, with its origin `lidar_height` below the
 body. Past scans are stacked in the newest scan's frame, each point with its
 age, as the model was trained.
 
+### What it finds
+
+One G23 bag so far, indoors (a lobby, corridors and a canteen, 9.5 minutes,
+one scan every 4 s judged against the camera; 2026-12-03), with the pretrained
+weights as they come:
+
+- **People standing or walking in the open are found**: 15 of the 17 seen
+  within 10 m, at `base`, three scans, score 0.35. The two missed had a box
+  under the threshold (0.30, 0.19). At 11 to 15 m a walking person is boxed in
+  about half the scans, so the boxes blink without a tracker.
+- **People sitting, behind a table or a sofa back, or on a staircase are not**:
+  none of 10, with no box even at 0.1.
+- **Few false boxes**: about one per 10 scans, mostly a sofa as `CAR`. The
+  canteen's tables and benches drew almost none.
+- `base` beats `short_range` (15 against 10 of the 17), three scans beat one
+  (15 against 13), and cropping the ceiling does not help.
+- No vehicle has been in front of it yet.
+
 **Licences.** The weights are Apache-2.0, but their training data includes
 nuScenes and Argoverse 2, which are released for non-commercial use: settle
 that before the model ships in a product.
@@ -102,9 +120,10 @@ The node then waits for a subscriber:
 ros2 topic echo /<robot_id>/detected_objects
 ```
 
-On a CPU a detection takes about a second (`short_range`, three scans), which
-is for replays on a workstation. On the robot it needs a GPU execution
-provider, which the image does not have yet.
+On a CPU a detection takes a third of a second or more (`base`, three scans:
+0.35 s on an Apple M-series host, `short_range` 0.8 s there and 1.3 s in the
+robot image under OrbStack), which is for replays on a workstation. On the
+robot it needs a GPU execution provider, which the image does not have yet.
 
 ## Evaluating a bag
 

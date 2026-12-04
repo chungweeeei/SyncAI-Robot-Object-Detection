@@ -39,7 +39,7 @@ class ObjectDetector(Node):
         super().__init__("object_detector")
         declare = self.declare_parameter
         self._cloud_topic = declare("cloud_topic", "pointlio/body_cloud_dense").value
-        self._model_dir = declare("model_dir", "models/lidar_centerpoint/short_range").value
+        self._model_dir = declare("model_dir", "models/lidar_centerpoint/base").value
         self._providers = declare("execution_providers", ["CPUExecutionProvider"]).value
         self._score = declare("score_threshold", 0.35).value
         self._max_height = declare("max_height", 0.0).value
