@@ -8,8 +8,13 @@ skips, and the network a GPU (or a CPU the LIO needs).
 Scans are taken in by the subscription and detected on by a worker thread, on
 the newest one only, so a network slower than the lidar still stacks every
 sweep and drops detections, not sweeps.
+
+A scan's boxes, every class of them, are published only when one of them is
+of `publish_trigger_classes` (people). A scan without one sends nothing, so a
+consumer clears what it shows by its age.
 """
 
+from dataclasses import dataclass
 import math
 import os
 import threading
@@ -35,6 +40,18 @@ from syncai_object_detection import execution_providers as ep
 REPORT_PERIOD = 10.0  # s between "how it is going" log lines
 
 
+@dataclass
+class ReportWindow:
+    """What the node did since its last "how it is going" line."""
+
+    started: float  # time.monotonic()
+    scans_in: int = 0
+    detected: int = 0
+    detect_seconds: float = 0.0
+    boxes: int = 0
+    published: int = 0
+
+
 class ObjectDetector(Node):
     def __init__(self):
         super().__init__("object_detector")
@@ -48,6 +65,7 @@ class ObjectDetector(Node):
             cache_dir=os.path.abspath(declare("tensorrt_cache_dir", "models/tensorrt_cache").value),
             workspace_bytes=declare("tensorrt_workspace_mb", 4096).value << 20,
         )
+        self._trigger_classes = declare("publish_trigger_classes", ["PEDESTRIAN"]).value
         self._score = declare("score_threshold", 0.35).value
         self._max_height = declare("max_height", 0.0).value
         self._tf_timeout = declare("transform_tolerance", 0.2).value
@@ -71,8 +89,9 @@ class ObjectDetector(Node):
         self._sweeps = cf.SweepBuffer(num_past)
         self._pending = None  # (stamp msg, R_odom_body, t_odom_body) of the newest scan
         self._model = None
+        self._trigger_labels = None  # publish_trigger_classes in the model's numbering
         self._sub = None
-        self._stats = [0, 0, 0.0, 0, time.monotonic()]  # scans in, detected, seconds, boxes, since
+        self._stats = ReportWindow(time.monotonic())
 
         self.create_timer(1.0, self._watch_subscribers)
         self._stop = threading.Event()
@@ -80,7 +99,8 @@ class ObjectDetector(Node):
         self._worker.start()
         self.get_logger().info(
             f"idle until detected_objects has a subscriber (model '{self._model_dir}', "
-            f"lidar_height {self._lidar_height} m, {num_past} past frames)"
+            f"lidar_height {self._lidar_height} m, {num_past} past frames, "
+            f"publishing scans with {self._trigger_classes})"
         )
 
     def _watch_subscribers(self):
@@ -88,7 +108,7 @@ class ObjectDetector(Node):
         if wanted and self._sub is None:
             if self._model is None and not self._load_model():
                 return
-            self._stats = [0, 0, 0.0, 0, time.monotonic()]
+            self._stats = ReportWindow(time.monotonic())
             self._sub = self.create_subscription(
                 PointCloud2, self._cloud_topic, self._on_cloud, qos_profile_sensor_data
             )
@@ -112,8 +132,12 @@ class ObjectDetector(Node):
         )
         started = time.monotonic()
         try:
+            # Checked before the sessions: a retry over a misspelt class reads a yaml, not an engine.
+            trigger_labels = cp.class_labels(
+                cp.ModelParams.load(path).class_names, self._trigger_classes
+            )
             model = cp.CenterPoint(path, self._providers, self._tensorrt)
-        except Exception as e:  # a missing file, a yaml this cannot decode, an engine not built
+        except Exception as e:  # a missing file, an unknown class, an engine not built
             self.get_logger().error(
                 f"cannot load the model in '{path}' after {time.monotonic() - started:.1f} s "
                 f"({type(e).__name__}: {e}); trying again while detected_objects has a subscriber",
@@ -122,11 +146,13 @@ class ObjectDetector(Node):
             return False
         with self._lock:
             self._model = model
+            self._trigger_labels = trigger_labels
         p = model.params
         self.get_logger().info(
             f"model '{path}' on {model.providers} in {time.monotonic() - started:.1f} s: "
             f"{p.grid[0]} x {p.grid[1]} pillars of {p.voxel_size[0]} m, "
-            f"classes {list(p.class_names)}"
+            f"classes {list(p.class_names)}, publishing scans with {self._trigger_classes} "
+            f"(labels {list(trigger_labels)})"
         )
         return True
 
@@ -156,7 +182,7 @@ class ObjectDetector(Node):
         with self._lock:
             self._sweeps.add(stamp.nanoseconds * 1e-9, points, R, t)
             self._pending = (msg.header.stamp, R, t)
-            self._stats[0] += 1
+            self._stats.scans_in += 1
             self._lock.notify()
 
     def stop(self):
@@ -176,31 +202,36 @@ class ObjectDetector(Node):
                 stamp, R_ob, t_ob = self._pending
                 self._pending = None
                 model = self._model
+                trigger_labels = self._trigger_labels
                 R, t, yaw = cf.level_from_odom(R_ob, t_ob, self._lidar_height)
                 points = self._sweeps.stacked(R, t, self._max_height)
             started = time.monotonic()
             boxes = cf.boxes_to_odom(model.detect(points, self._score), R, t, yaw)
-            try:
-                self._pub.publish(self._to_msg(stamp, boxes, model.params.class_names))
-            except Exception:  # the context went down under a detection in flight
-                if rclpy.ok():
-                    raise
-                return
-            self._report(time.monotonic() - started, len(boxes), len(points))
+            published = cp.has_labels(boxes, trigger_labels)
+            if published:
+                try:
+                    self._pub.publish(self._to_msg(stamp, boxes, model.params.class_names))
+                except Exception:  # the context went down under a detection in flight
+                    if rclpy.ok():
+                        raise
+                    return
+            self._report(time.monotonic() - started, len(boxes), len(points), published)
 
-    def _report(self, seconds, boxes, points):
+    def _report(self, seconds, boxes, points, published):
         s = self._stats
-        s[1] += 1
-        s[2] += seconds
-        s[3] += boxes
-        elapsed = time.monotonic() - s[4]
+        s.detected += 1
+        s.detect_seconds += seconds
+        s.boxes += boxes
+        s.published += published
+        elapsed = time.monotonic() - s.started
         if elapsed < REPORT_PERIOD:
             return
         self.get_logger().info(
-            f"last {elapsed:.0f} s: {s[0]} scans in, {s[1]} detected on "
-            f"({1000 * s[2] / s[1]:.0f} ms each, {points} points in the last), {s[3]} boxes"
+            f"last {elapsed:.0f} s: {s.scans_in} scans in, {s.detected} detected on "
+            f"({1000 * s.detect_seconds / s.detected:.0f} ms each, {points} points in the last), "
+            f"{s.boxes} boxes, {s.published} scans published (with {self._trigger_classes})"
         )
-        self._stats = [0, 0, 0.0, 0, time.monotonic()]
+        self._stats = ReportWindow(time.monotonic())
 
     def _to_msg(self, stamp, boxes, class_names):
         out = Detection3DArray()

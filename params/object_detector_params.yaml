@@ -40,6 +40,12 @@
     # convolution that fit on robot01.
     tensorrt_workspace_mb: 4096
 
+    # A scan's boxes, every class of them, are published only when one of them
+    # is of these classes; the model's own names (its ml_package.param.yaml).
+    # A name the model does not have stops the model from loading, logged, so
+    # that a typo cannot keep detected_objects silent for good.
+    publish_trigger_classes: ["PEDESTRIAN"]
+
     # A box under this is not published. 0.35 is what the model's own bundle
     # ships for every class and range.
     score_threshold: 0.35

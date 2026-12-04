@@ -2,8 +2,9 @@
 
 The ROS 2 (Humble) package `syncai_object_detection`: 3D boxes of people and
 vehicles from the robot's LiDAR. One node, `object_detector`, runs a
-CenterPoint (pillars) network on Point-LIO's dense scan and publishes each
-detection's class, score, position, heading and size.
+CenterPoint (pillars) network on Point-LIO's dense scan and, for every scan
+with a person in it, publishes each detection's class, score, position, heading
+and size.
 
 **Status: under evaluation.** The weights are trained on driving data (a
 spinning lidar on a car roof, outdoors); how far they hold on a MID360 at knee
@@ -18,7 +19,7 @@ package is cloned into the Workspace's `src/` by hand and no session starts it.
 |---|---|---|---|
 | Subscribes | `pointlio/body_cloud_dense` | `sensor_msgs/PointCloud2` | Point-LIO's dense, deskewed scan in its body frame. Only while `detected_objects` has a subscriber |
 | TF | `<robot_id>/pointlio_odom` ← the cloud's frame | | at each scan's stamp, to level the scan and stack past ones |
-| Publishes | `detected_objects` | `vision_msgs/Detection3DArray` | in `<robot_id>/pointlio_odom`, stamped as the scan |
+| Publishes | `detected_objects` | `vision_msgs/Detection3DArray` | in `<robot_id>/pointlio_odom`, stamped as the scan; only the scans with a box of `publish_trigger_classes` (`PEDESTRIAN`) |
 
 Each `Detection3D` carries one result: `hypothesis.class_id` is the model's own
 class name (`CAR`, `TRUCK`, `BUS`, `BICYCLE`, `PEDESTRIAN`), `hypothesis.score`
@@ -28,15 +29,21 @@ z = height. `id` is empty.
 
 What a consumer can rely on:
 
-- **A scan with nothing in it still publishes**, an empty array, so boxes drawn
-  from the scan before can be cleared.
+- **Only the scans with a person are published**, with every box of theirs: a
+  scan is sent when one of its boxes is of `publish_trigger_classes`
+  (`PEDESTRIAN`), and a scan without one sends nothing, not an empty array.
+  So no message means no one in view *or* a node that has stopped, and a
+  consumer clears the boxes it shows by their age. Gaps of a few scans
+  between two with the same person are common: a person 11 to 15 m away is
+  boxed in about half the scans. Pick the people out by `class_id`; the
+  other classes come along.
 - **Idle until someone listens.** With no subscriber on `detected_objects` the
   node holds no cloud subscription (Point-LIO then skips the dense scan's
   deskew) and runs nothing; the model is loaded at the first subscriber. So it
   starts, and idles, on a machine with no weights and no GPU.
 - **The newest scan only.** Every scan is taken in and stacked, but a network
   slower than the lidar detects on the newest one and skips the rest; the rate
-  of `detected_objects` is the network's, not the lidar's.
+  of `detected_objects` is at most the network's, not the lidar's.
 - **No tracking.** Nothing ties a box to the one before it: no id, no velocity,
   no "moving" or "parked". The boxes are for display; nothing here feeds
   navigation.
@@ -54,6 +61,7 @@ What a consumer can rely on:
 | `tensorrt_cache_dir` | `models/tensorrt_cache` | TensorRT's engines, built on the first start and loaded after; relative to the cwd |
 | `tensorrt_fp16` | true | TensorRT in half precision |
 | `tensorrt_workspace_mb` | 4096 | MiB of scratch memory TensorRT may use to build and run an engine |
+| `publish_trigger_classes` | `["PEDESTRIAN"]` | a scan is published only when one of its boxes is of these classes, named as in the model's `ml_package.param.yaml`; a name the model does not have stops the model from loading, with an error logged |
 | `score_threshold` | 0.35 | boxes under it are not published |
 | `num_past_frames` | 2 | scans stacked behind the newest |
 | `max_height` | 0.0 | drop points this far above the ground, m; 0 keeps all |
@@ -107,32 +115,54 @@ that before the model ships in a product.
 
 ## Running it
 
-In the robot image, from the workspace root:
+In the robot image, from the workspace root, with the package cloned into the
+Workspace's `src/` (`src/SyncAI-Robot-Object-Detection`):
 
 ```bash
-sudo apt install ros-humble-vision-msgs   # not in the image yet
-pip install --user onnxruntime            # no rosdep key
-src/syncai_object_detection/scripts/download_models.sh
+src/SyncAI-Robot-Object-Detection/scripts/download_models.sh   # into models/, where the node looks
 colcon build --symlink-install --packages-select syncai_object_detection
 ros2 launch syncai_object_detection object_detector.launch.py
 ```
 
-The node then waits for a subscriber:
+The node then waits for a subscriber, and sends nothing while no one is in
+view:
 
 ```bash
 ros2 topic echo /<robot_id>/detected_objects
 ```
 
-On a CPU a detection takes a third of a second or more (`base`, three scans:
-0.35 s on an Apple M-series host, `short_range` 0.8 s there and 1.3 s in the
-robot image under OrbStack), which is for replays on a workstation. On the
-robot it needs a GPU execution provider, which the image does not have yet.
+**On the robot it runs on the GPU**, in the Workspace's `dev-gpu` image
+(`syncai-robot-gpu`: `dev` plus CUDA, cuDNN, TensorRT, onnxruntime-gpu and
+`vision_msgs`; so far only on the Workspace's `research/gpu-inference`
+branch), which robot01 runs with
+
+```bash
+docker compose -f docker-compose.robots.yml -f docker-compose.gpu.yml up -d robot01
+```
+
+There a detection takes 87 to 107 ms with TensorRT in FP16 (`base`, three
+scans: 9 to 10 a second on robot01). The first start builds TensorRT's
+engines into `models/tensorrt_cache/`, about 9 minutes during which the node
+takes no subscriber; later starts load them in 4 to 7 s.
+
+**In the `dev` image**, which has neither `vision_msgs` nor onnxruntime,
+install them first:
+
+```bash
+sudo apt install ros-humble-vision-msgs
+pip install --user onnxruntime   # no rosdep key
+```
+
+onnxruntime then skips TensorRT and CUDA with a warning and runs on the CPU,
+a third of a second or more a detection (`base`, three scans: 0.35 s on an
+Apple M-series host, `short_range` 0.8 s there and 1.3 s in the robot image
+under OrbStack), which is for replays on a workstation.
 
 ## Evaluating a bag
 
 `tools/replay_bag.sh` plays a recorded bag's raw lidar and IMU through
 Point-LIO and the node, and records the dense scans, `/tf` and the node's
-boxes. `tools/eval_sweep.py` then runs the node's own core on those scans for
+boxes (the scans with a person only). `tools/eval_sweep.py` then runs the node's own core on those scans for
 every combination of model, stacked scans and ceiling crop, and writes a CSV of
 boxes, one picture per evaluated scan (the camera frame with the boxes
 projected, beside the top view) and a video of a stretch. It needs the original
@@ -158,7 +188,7 @@ uv run --with numpy --with pyyaml --with pytest python -m pytest test
 ```
 
 `test/test_centerpoint.py` (pillars, scatter, decoding, NMS against hand-worked
-numbers, TensorRT's input ranges), `test/test_cloud_frames.py` (the level
+numbers, TensorRT's input ranges, the classes that trigger publishing), `test/test_cloud_frames.py` (the level
 frame, the sweep stack) and `test/test_execution_providers.py` (the provider
 list onnxruntime is handed, TensorRT's options) need neither ROS nor weights. The decoding as a whole is checked by eye on a
 driving scan: `python -m syncai_object_detection.centerpoint <kitti .bin>
