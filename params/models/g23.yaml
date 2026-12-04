@@ -1,0 +1,10 @@
+# The G23's body, over params/object_detector_params.yaml: loaded after it by
+# object_detector.launch.py when [system] robot_model is g23 (or names none).
+
+/**/object_detector:
+  ros__parameters:
+    # Point-LIO's body frame (the MID360's IMU) above the ground, m: the ground
+    # under the robot is the body's z minus this. It must equal the lidar
+    # height the Workspace's nav params carry for the G23 (controller, planner,
+    # localizer, task_runner; Workspace config/models/model_keys.yaml).
+    lidar_height: 0.481

@@ -1,0 +1,19 @@
+# colcon build output, if anyone builds this package in place
+build/
+install/
+log/
+
+# Model weights are downloaded (scripts/download_models.sh), never committed.
+# Root only: params/models/ holds the per-robot-model params.
+/models/
+*.onnx
+
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.venv/
+
+# Editors / OS
+.DS_Store
+.vscode/
+*.swp

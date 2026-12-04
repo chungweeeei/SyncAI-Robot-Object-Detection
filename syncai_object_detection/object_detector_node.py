@@ -1,0 +1,217 @@
+"""
+object_detector: 3D boxes of people and vehicles from Point-LIO's dense scan.
+
+Subscribes to the cloud, and loads the model, only while `detected_objects`
+has a subscriber: the dense scan costs Point-LIO a deskew pass it otherwise
+skips, and the network a GPU (or a CPU the LIO needs).
+
+Scans are taken in by the subscription and detected on by a worker thread, on
+the newest one only, so a network slower than the lidar still stacks every
+sweep and drops detections, not sweeps.
+"""
+
+import math
+import os
+import threading
+import time
+
+import numpy as np
+import rclpy
+from rclpy.duration import Duration
+from rclpy.executors import ExternalShutdownException
+from rclpy.node import Node
+from rclpy.parameter import Parameter
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
+import tf2_ros
+from vision_msgs.msg import Detection3D, Detection3DArray, ObjectHypothesisWithPose
+
+from syncai_object_detection import centerpoint as cp
+from syncai_object_detection import cloud_frames as cf
+
+REPORT_PERIOD = 10.0  # s between "how it is going" log lines
+
+
+class ObjectDetector(Node):
+    def __init__(self):
+        super().__init__("object_detector")
+        declare = self.declare_parameter
+        self._cloud_topic = declare("cloud_topic", "pointlio/body_cloud_dense").value
+        self._model_dir = declare("model_dir", "models/lidar_centerpoint/short_range").value
+        self._providers = declare("execution_providers", ["CPUExecutionProvider"]).value
+        self._score = declare("score_threshold", 0.35).value
+        self._max_height = declare("max_height", 0.0).value
+        self._tf_timeout = declare("transform_tolerance", 0.2).value
+        self._odom_frame = declare("odom_frame", "pointlio_odom").value
+        num_past = declare("num_past_frames", 2).value
+        # The robot model's, so no default: a wrong height shifts every point's z.
+        self._lidar_height = declare("lidar_height", Parameter.Type.DOUBLE).value
+        if self._lidar_height is None:
+            raise RuntimeError(
+                "lidar_height is not set: it comes from params/models/<robot_model>.yaml, "
+                "which object_detector.launch.py loads"
+            )
+
+        self._tf = tf2_ros.Buffer(cache_time=Duration(seconds=10.0))
+        # Its own thread, so a lookup can wait for a transform inside a callback.
+        self._tf_listener = tf2_ros.TransformListener(self._tf, self, spin_thread=True)
+        self._pub = self.create_publisher(Detection3DArray, "detected_objects", 10)
+
+        self._lock = threading.Condition()
+        self._sweeps = cf.SweepBuffer(num_past)
+        self._pending = None  # (stamp msg, R_odom_body, t_odom_body) of the newest scan
+        self._model = None
+        self._sub = None
+        self._stats = [0, 0, 0.0, 0, time.monotonic()]  # scans in, detected, seconds, boxes, since
+
+        self.create_timer(1.0, self._watch_subscribers)
+        threading.Thread(target=self._detect_loop, daemon=True).start()
+        self.get_logger().info(
+            f"idle until detected_objects has a subscriber (model '{self._model_dir}', "
+            f"lidar_height {self._lidar_height} m, {num_past} past frames)"
+        )
+
+    def _watch_subscribers(self):
+        wanted = self._pub.get_subscription_count() > 0
+        if wanted and self._sub is None:
+            if self._model is None and not self._load_model():
+                return
+            self._stats = [0, 0, 0.0, 0, time.monotonic()]
+            self._sub = self.create_subscription(
+                PointCloud2, self._cloud_topic, self._on_cloud, qos_profile_sensor_data
+            )
+            self.get_logger().info(
+                f"detected_objects has a subscriber: detecting on {self._sub.topic_name}"
+            )
+        elif not wanted and self._sub is not None:
+            self.destroy_subscription(self._sub)
+            self._sub = None
+            with self._lock:
+                self._sweeps.clear()
+                self._pending = None
+            self.get_logger().info("no subscriber left on detected_objects: stopped")
+
+    def _load_model(self):
+        path = os.path.abspath(self._model_dir)
+        try:
+            model = cp.CenterPoint(path, self._providers)
+        except Exception as e:  # a missing file, a yaml this cannot decode, no onnxruntime
+            self.get_logger().error(
+                f"cannot load the model in '{path}' ({type(e).__name__}: {e}); "
+                "trying again while detected_objects has a subscriber",
+                throttle_duration_sec=10.0,
+            )
+            return False
+        with self._lock:
+            self._model = model
+        p = model.params
+        self.get_logger().info(
+            f"model '{path}' on {model.providers}: {p.grid[0]} x {p.grid[1]} pillars of "
+            f"{p.voxel_size[0]} m, classes {list(p.class_names)}"
+        )
+        return True
+
+    def _on_cloud(self, msg):
+        stamp = Time.from_msg(msg.header.stamp)
+        try:
+            tf = self._tf.lookup_transform(
+                self._odom_frame, msg.header.frame_id, stamp, Duration(seconds=self._tf_timeout)
+            )
+        except tf2_ros.TransformException as e:
+            self.get_logger().warn(
+                f"scan dropped: no transform {self._odom_frame} <- {msg.header.frame_id} at "
+                f"{stamp.nanoseconds * 1e-9:.3f} within {self._tf_timeout} s ({e})",
+                throttle_duration_sec=2.0,
+            )
+            return
+        points = point_cloud2.read_points_numpy(msg, field_names=("x", "y", "z"), skip_nans=True)
+        if len(points) == 0:
+            self.get_logger().warn(
+                f"scan dropped: {msg.width * msg.height} points in the message, none finite",
+                throttle_duration_sec=2.0,
+            )
+            return
+        q, v = tf.transform.rotation, tf.transform.translation
+        R = cf.quat_to_matrix(q.x, q.y, q.z, q.w)
+        t = np.array([v.x, v.y, v.z])
+        with self._lock:
+            self._sweeps.add(stamp.nanoseconds * 1e-9, points, R, t)
+            self._pending = (msg.header.stamp, R, t)
+            self._stats[0] += 1
+            self._lock.notify()
+
+    def _detect_loop(self):
+        while rclpy.ok():
+            with self._lock:
+                if self._pending is None:
+                    self._lock.wait(timeout=1.0)  # a timeout, to see the shutdown
+                if self._pending is None or self._model is None:
+                    continue
+                stamp, R_ob, t_ob = self._pending
+                self._pending = None
+                model = self._model
+                R, t, yaw = cf.level_from_odom(R_ob, t_ob, self._lidar_height)
+                points = self._sweeps.stacked(R, t, self._max_height)
+            started = time.monotonic()
+            boxes = cf.boxes_to_odom(model.detect(points, self._score), R, t, yaw)
+            try:
+                self._pub.publish(self._to_msg(stamp, boxes, model.params.class_names))
+            except Exception:  # the context went down under a detection in flight
+                if rclpy.ok():
+                    raise
+                return
+            self._report(time.monotonic() - started, len(boxes), len(points))
+
+    def _report(self, seconds, boxes, points):
+        s = self._stats
+        s[1] += 1
+        s[2] += seconds
+        s[3] += boxes
+        elapsed = time.monotonic() - s[4]
+        if elapsed < REPORT_PERIOD:
+            return
+        self.get_logger().info(
+            f"last {elapsed:.0f} s: {s[0]} scans in, {s[1]} detected on "
+            f"({1000 * s[2] / s[1]:.0f} ms each, {points} points in the last), {s[3]} boxes"
+        )
+        self._stats = [0, 0, 0.0, 0, time.monotonic()]
+
+    def _to_msg(self, stamp, boxes, class_names):
+        out = Detection3DArray()
+        out.header.stamp = stamp
+        out.header.frame_id = self._odom_frame
+        for b in boxes:
+            det = Detection3D()
+            det.header = out.header
+            centre = det.bbox.center
+            centre.position.x, centre.position.y, centre.position.z = (float(c) for c in b[:3])
+            centre.orientation.z = math.sin(b[cp.YAW] / 2)
+            centre.orientation.w = math.cos(b[cp.YAW] / 2)
+            det.bbox.size.x = float(b[cp.LENGTH])
+            det.bbox.size.y = float(b[cp.WIDTH])
+            det.bbox.size.z = float(b[cp.HEIGHT])
+            result = ObjectHypothesisWithPose()
+            result.hypothesis.class_id = class_names[int(b[cp.LABEL])]
+            result.hypothesis.score = float(b[cp.SCORE])
+            result.pose.pose = centre
+            det.results.append(result)
+            out.detections.append(det)
+        return out
+
+
+def main():
+    rclpy.init()
+    node = ObjectDetector()
+    try:
+        rclpy.spin(node)
+    except (KeyboardInterrupt, ExternalShutdownException):
+        pass
+    finally:
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+if __name__ == "__main__":
+    main()

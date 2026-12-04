@@ -1,0 +1,8 @@
+# The Lynx M20's body, over params/object_detector_params.yaml: loaded after it
+# by object_detector.launch.py when [system] robot_model is m20.
+
+/**/object_detector:
+  ros__parameters:
+    # Point-LIO's body frame (the vendor's IMU) above the ground, m, standing;
+    # the Workspace's value for the M20 (its params/models/m20.yaml files).
+    lidar_height: 0.60

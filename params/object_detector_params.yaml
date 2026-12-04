@@ -1,0 +1,43 @@
+# /**/<node> so the file works under any robot_id namespace. Loaded first by
+# object_detector.launch.py; params/models/<robot_model>.yaml comes after it.
+
+/**/object_detector:
+  ros__parameters:
+    use_sim_time: false
+
+    # Point-LIO's dense scan (relative: /<robot_id>/pointlio/body_cloud_dense),
+    # deskewed, in the LIO body frame. body_cloud is every 6th point (5th on an
+    # M20), too few to detect on. Subscribed only while detected_objects has a
+    # subscriber: the dense scan costs Point-LIO a deskew pass it otherwise skips.
+    cloud_topic: "pointlio/body_cloud_dense"
+
+    # A model bundle: pts_voxel_encoder.onnx, pts_backbone_neck_head.onnx and
+    # their ml_package.param.yaml (scripts/download_models.sh). Relative to the
+    # node's cwd, the workspace root. base: 0.32 m pillars to 76.8 m;
+    # short_range: 0.16 m pillars to 51.2 m.
+    model_dir: "models/lidar_centerpoint/short_range"
+
+    # onnxruntime's, in order of preference. CPU is for bag replays on a
+    # workstation only: on the robot the CPU is Point-LIO's.
+    execution_providers: ["CPUExecutionProvider"]
+
+    # A box under this is not published. 0.35 is what the model's own bundle
+    # ships for every class and range.
+    score_threshold: 0.35
+
+    # Scans before the newest one stacked into the network's input, each point
+    # with how far behind it is. A MID360 scan alone is ~7.5 k points here.
+    num_past_frames: 2
+
+    # Points higher than this above the ground are dropped before the network,
+    # m; 0 keeps all. For ceilings, which the driving data it was trained on
+    # does not have.
+    max_height: 0.0
+
+    # How long a scan waits for Point-LIO's transform at its stamp, s. The two
+    # are sent together, so this only covers their order of arrival.
+    transform_tolerance: 0.2
+
+    # Gravity-aligned frame the boxes are published in; the launch sets
+    # <robot_id>/pointlio_odom. The body frame is read off each cloud's header.
+    odom_frame: "pointlio_odom"
