@@ -188,6 +188,22 @@ def circle_nms(boxes, dist=CIRCLE_NMS_DIST):
     return boxes[kept]
 
 
+def class_labels(class_names, wanted):
+    """Each name in wanted as the label a box row carries for it, in the model's numbering."""
+    # A misspelt or empty list would match no box and silence the output for good.
+    if not wanted:
+        raise ValueError(f"no class given; this model's classes are {list(class_names)}")
+    unknown = [name for name in wanted if name not in class_names]
+    if unknown:
+        raise ValueError(f"no class {unknown} in this model; its classes are {list(class_names)}")
+    return tuple(class_names.index(name) for name in wanted)
+
+
+def has_labels(boxes, labels):
+    """Whether any box row carries one of labels."""
+    return bool(np.isin(boxes[:, LABEL], labels).any())
+
+
 def tensorrt_input_ranges(p):
     """(encoder, head) input shapes TensorRT builds for: every pillar count, one fixed grid."""
     nx, ny = p.grid

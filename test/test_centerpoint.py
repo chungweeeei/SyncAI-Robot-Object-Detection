@@ -1,8 +1,10 @@
-"""voxelize / scatter / decode / circle_nms against hand-worked numbers. No weights, no ROS."""
+"""voxelize / scatter / decode / circle_nms / class selection against hand-worked numbers.
+No weights, no ROS."""
 
 import math
 
 import numpy as np
+import pytest
 
 from syncai_object_detection import centerpoint as cp
 
@@ -112,6 +114,49 @@ def test_circle_nms_keeps_the_best_of_a_group():
     kept = cp.circle_nms(boxes)
     # 0.9 at x 0.3 takes 0.0 and 0.6 (both within 0.5 m); 5.0 stands alone
     assert kept[:, cp.X].tolist() == [0.3, 5.0]
+
+
+MODEL_CLASSES = ("CAR", "TRUCK", "BUS", "BICYCLE", "PEDESTRIAN")  # both released bundles'
+
+
+def box_rows(*labels):
+    """Box rows that differ only in their label; the other columns do not matter here."""
+    rows = np.zeros((len(labels), 9))
+    rows[:, cp.LABEL] = labels
+    return rows
+
+
+def test_class_labels_number_names_as_the_model_does():
+    assert cp.class_labels(MODEL_CLASSES, ["PEDESTRIAN"]) == (4,)
+    assert cp.class_labels(MODEL_CLASSES, ["PEDESTRIAN", "CAR"]) == (4, 0)
+
+
+def test_class_labels_refuses_a_name_the_model_does_not_have():
+    with pytest.raises(ValueError, match="PEDESTRAIN"):
+        cp.class_labels(MODEL_CLASSES, ["PEDESTRAIN"])
+
+
+def test_class_labels_refuses_an_empty_list():
+    with pytest.raises(ValueError, match="no class given"):
+        cp.class_labels(MODEL_CLASSES, [])
+
+
+def test_has_labels():
+    pedestrian = cp.class_labels(MODEL_CLASSES, ["PEDESTRIAN"])
+    assert cp.has_labels(box_rows(4, 0), pedestrian)  # a person and a car
+    assert not cp.has_labels(box_rows(0, 3), pedestrian)  # a car and a bicycle
+    assert not cp.has_labels(np.zeros((0, 9)), pedestrian)  # nothing detected
+
+
+def test_has_labels_matches_a_box_by_box_check_on_random_scans():
+    rng = np.random.default_rng(0)
+    for _ in range(2000):
+        labels = tuple(
+            rng.choice(len(MODEL_CLASSES), size=rng.integers(1, 4), replace=False).tolist()
+        )
+        boxes = box_rows(*rng.integers(0, len(MODEL_CLASSES), size=rng.integers(0, 10)))
+        expected = any(int(row[cp.LABEL]) in labels for row in boxes)
+        assert cp.has_labels(boxes, labels) == expected
 
 
 def test_tensorrt_ranges_cover_every_pillar_count_and_the_whole_grid():

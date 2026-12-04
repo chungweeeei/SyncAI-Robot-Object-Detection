@@ -4,8 +4,8 @@
 
 ## 目前做到哪
 
-- 進行中：U1（純函式＋測試）
-- 未開始：U2（node、params、README）
+- 已完成：U1，`class_labels`、`has_labels` 和測試，pytest 25 個全過
+- 下一步：U2（node、params、README）
 - Branch：沿用 `research/gpu-inference`（使用者 2026-12-04 決定，不另開）
 
 ## 決定（使用者 2026-12-04）
@@ -59,5 +59,4 @@ scan → ⑤ 解碼 + NMS → 框（5 類）→ has_labels(框, 行人)?
 
 | 單位 | 內容 | 驗證 |
 |---|---|---|
-| U1 | `centerpoint.py` 的 `class_labels`、`has_labels`，以及測試 | `uv run --with numpy --with pyyaml --with pytest python -m pytest test`。測試涵蓋：有行人、只有車、空陣列、名稱打錯、空清單，另加隨機壓力測試對照逐一判斷 |
 | U2 | node 參數與發布條件、`_report`、params、README（node 表、使用方保證、參數表）、模組 docstring、ARCHITECTURE.md（不進 git） | pytest。使用者同意後在 robot01 跑 node：沒人時 `ros2 topic echo` 應該安靜；人在前方 2–5 m 時應該有訊息；log 的 published 數要對得上 |
