@@ -2,8 +2,9 @@
 
 ## 目前做到哪
 
-- 進行中：U1（追蹤器純模組＋測試）
-- 未開始：U2（範圍遮罩、寫入朝向的純函式）、U3（node、params、README、eval_sweep）
+- 已完成：U1，`tracking.py` 和測試，pytest 33 個全過
+- 進行中：U2（範圍遮罩、寫入朝向的純函式）
+- 未開始：U3（node、params、README、eval_sweep）
 - Branch：`feature/gpu-inference`
 
 ## 決定（使用者 2026-12-04）
@@ -54,6 +55,5 @@
 
 | 單位 | 內容 | 驗證 |
 |---|---|---|
-| U1 | `tracking.py`：`TrackerSettings`、`Tracker.update` | pytest：直線走、站著抖動不產生朝向、走完停下保留方向、漏幾個 scan 編號不變、兩人並行不互換、軌跡過期、時間倒退；隨機壓力測試 |
 | U2 | `centerpoint.py`：`within_range(boxes, max_range)`、`set_headings(boxes, rows, headings)` | pytest：手算案例＋隨機對照 |
 | U3 | node 接上、四個追蹤參數＋`publish_max_range`、訊息 `id`、log、params、README、ARCHITECTURE.md；`eval_sweep` 比對時套同一個 R | pytest；robot01 實測：橫向走過看框的方向、停下、一開始就站著、走出 5 m topic 安靜 |
