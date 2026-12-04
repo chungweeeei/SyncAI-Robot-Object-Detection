@@ -133,7 +133,7 @@ ros2 topic echo /<robot_id>/detected_objects
 
 **On the robot it runs on the GPU**, in the Workspace's `dev-gpu` image
 (`syncai-robot-gpu`: `dev` plus CUDA, cuDNN, TensorRT, onnxruntime-gpu and
-`vision_msgs`; so far only on the Workspace's `research/gpu-inference`
+`vision_msgs`; so far only on the Workspace's `feature/gpu-inference`
 branch), which robot01 runs with
 
 ```bash

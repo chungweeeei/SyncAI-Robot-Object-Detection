@@ -1,10 +1,10 @@
-# 研究：CenterPoint 在 Jetson GPU 上推論（research/gpu-inference）
+# 研究：CenterPoint 在 Jetson GPU 上推論（feature/gpu-inference）
 
 Feature research，不是 production。研究完把結論留在這裡；不轉成正式功能的話，整份連同 branch 收掉。
 
 ## 目前做到哪
 
-- 已完成：R0（兩個 repo 都開了 `research/gpu-inference` branch，筆記也建好了）
+- 已完成：R0（兩個 repo 都開了 branch，筆記也建好了）
 - 已完成：R2，`syncai-robot-gpu` 已經 build 好，驗證通過（見「量測結果」）；改動 commit 在 Workspace 的同名 branch
 - 已完成：R3，robot01 已經換成 `syncai-robot-gpu`，nav stack 正常（見「量測結果」）
 - 已完成：`execution_providers` 改成 `[CUDA, CPU]`（params 和 README，commit e1172d4），讓 launch 直接用 CUDA 跑。U2 又把它改成 `[Tensorrt, CUDA, CPU]`。onnxruntime 沒有 CUDA 時只發 warning，跑在 CPU 上（已在 robot01 實測），所以工作站播 bag 照樣能用
@@ -19,7 +19,7 @@ Feature research，不是 production。研究完把結論留在這裡；不轉�
   - 在 robotdog-ai 有用 GPU 的時候再量一次
   - 現在每次偵測約 105 ms，其中兩個網路只佔約 38 ms，剩下大多在 CPU 段，R4a 分段計時值得做了
 - 兩個 branch 都已 push 到 GitHub。Workspace 的 remote 還是 HTTPS，本機沒有 HTTPS 憑證，所以是直接 push 到它的 SSH 網址
-- Branch：本 repo 和 Workspace 都是 `research/gpu-inference`
+- Branch：本 repo 和 Workspace 都是 `feature/gpu-inference`（原名 `research/gpu-inference`，使用者 2026-12-04 改名）
 - 原則：完全不碰 robotdog-ai 這個容器，也不在 host 上跑 GPU 測試；所有量測都在 robot01 容器裡做
 - 註解和 log 用英文，跟這個 repo 和 Workspace 的慣例一致（使用者 2026-12-04 決定）
 
