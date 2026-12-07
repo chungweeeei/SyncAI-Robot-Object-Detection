@@ -70,6 +70,83 @@ def test_a_person_standing_unseen_for_two_seconds_keeps_id_and_heading():
     assert math.isclose(heading[0], math.pi / 2, abs_tol=math.radians(5))
 
 
+def test_a_weak_detection_continues_a_track_and_never_starts_one():
+    path = walk((0.0, 0.0), (1.0, 0.0), 10)
+    tracker = tracking.Tracker()
+    ids, _ = tracker.update(100.0, path[0][None, :], [False])
+    assert ids.tolist() == [0]  # weak, and no track to continue: not a person yet
+    first, _ = tracker.update(100.1, path[1][None, :], [True])
+    for step in range(2, 10):  # weak from here on, with a weak stranger 5 m away
+        ids, headings = tracker.update(
+            100.0 + step * PERIOD, [path[step], path[step] + [0.0, 5.0]], [False, False]
+        )
+        assert ids.tolist() == [first[0], 0]
+    assert math.isclose(headings[0], 0.0, abs_tol=1e-6)  # and they still turn its heading
+    assert math.isnan(headings[1])
+
+
+def test_weak_detections_alone_do_not_carry_a_track_on():
+    # Something that scores low stands where a person left: it must not inherit them for good.
+    def weak_only(until):
+        tracker = tracking.Tracker()
+        first, _ = tracker.update(100.0, [[1.0, 1.0]])
+        seen = {}
+        for step in range(1, until):
+            ids, _ = tracker.update(100.0 + step * PERIOD, [[1.0, 1.0]], [False])
+            seen[step] = int(ids[0])
+        return tracker, int(first[0]), seen
+
+    tracker, first, seen = weak_only(40)
+    assert seen[30] == first  # 3.0 s after the last strong one: max_missed_seconds
+    assert seen[31] == 0 and seen[39] == 0
+    # The track itself waits its max_missed_seconds from the last weak one it took: a strong
+    # detection inside them is the same person, one after them a new one.
+    ids, _ = tracker.update(100.0 + 55 * PERIOD, [[1.0, 1.0]])
+    assert ids[0] == first
+    tracker, first, _ = weak_only(70)
+    ids, _ = tracker.update(100.0 + 70 * PERIOD, [[1.0, 1.0]])
+    assert ids[0] != first
+    # With a strong one now and then the weak ones go on: the person was there all along.
+    tracker = tracking.Tracker()
+    first, _ = tracker.update(100.0, [[1.0, 1.0]])
+    for step in range(1, 80):
+        ids, _ = tracker.update(100.0 + step * PERIOD, [[1.0, 1.0]], [step % 25 == 0])
+        assert ids[0] == first[0]
+
+
+def test_a_weak_detection_refused_leaves_the_track_to_a_strong_one():
+    # A track too long without a strong detection, a weak box on it and a strong one beside it.
+    tracker = tracking.Tracker()
+    first, _ = tracker.update(100.0, [[1.0, 1.0]])
+    for step in range(1, 31):
+        tracker.update(100.0 + step * PERIOD, [[1.0, 1.0]], [False])
+    ids, _ = tracker.update(100.0 + 35 * PERIOD, [[1.0, 1.0], [1.0, 1.5]], [False, True])
+    assert ids.tolist() == [0, first[0]]
+
+
+def test_a_walker_who_stops_while_unseen_keeps_their_id():
+    # Lost at 1 m/s, found 2 s later where they stopped, 0.3 m on: at constant velocity they
+    # would be expected 2 m on, outside any reach; the prediction fades instead.
+    path = walk((0.0, 0.0), (1.0, 0.0), 20)
+    tracker = tracking.Tracker()
+    for step, xy in enumerate(path):
+        ids, _ = tracker.update(100.0 + step * PERIOD, xy[None, :])
+    again, _ = tracker.update(100.0 + 39 * PERIOD, path[-1][None, :] + [0.3, 0.0])
+    assert again[0] == ids[0]
+
+
+def test_the_reach_grows_while_a_track_is_unseen():
+    # A person who turned while unseen comes back 1.0 m from where they were expected.
+    tracker = tracking.Tracker()
+    first, _ = tracker.update(100.0, [[0.0, 0.0]])
+    soon, _ = tracker.update(100.1, [[1.0, 0.0]])
+    assert soon[0] != first[0]  # 0.1 s on, 1.0 m away: someone else
+    tracker = tracking.Tracker()
+    first, _ = tracker.update(100.0, [[0.0, 0.0]])
+    later, _ = tracker.update(102.0, [[1.0, 0.0]])
+    assert later[0] == first[0]  # 2 s on: 0.6 + 2 x 0.3 = 1.2 m of reach
+
+
 def test_two_people_side_by_side_keep_their_own_ids():
     a = walk((0.0, 0.0), (1.0, 0.0), 30)
     b = walk((0.0, 0.7), (1.0, 0.0), 30)

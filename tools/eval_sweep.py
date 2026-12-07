@@ -394,7 +394,8 @@ def main():
                     mine = cf.boxes_to_odom(
                         shown[cp.within_range(shown, args.max_range)], R, t, yaw
                     )
-                    theirs = node_boxes[t_ns]
+                    # Over the threshold only: the node also sends a tracked person's weaker box.
+                    theirs = node_boxes[t_ns][node_boxes[t_ns][:, 2] >= args.score]
                     if len(mine) != len(theirs):
                         node_diffs.append(math.inf)
                     elif len(mine):

@@ -58,6 +58,12 @@
     # person's box centre moves ~3 cm between scans), not tuned.
     # A box further than this from where a track is expected is a new track, m.
     track_match_distance: 0.6
+    # The reach above grows by this per second a track has had no box, m/s
+    # (1.5 m after 3 s). A person mostly comes back from a gap 0.5 m or more
+    # from where they were expected, and at a fixed 0.6 m that was a new id
+    # (docs/plan-gpu-inference.md). The cost: a nearby person is more likely
+    # to take over a lost one's id.
+    track_match_distance_growth: 0.3
     # A track with no box for this long is dropped, s. On robot01 a person
     # within ~2 m lost their box for 1.0 to 2.8 s at a time (7 times in 35 s);
     # at 0.5 each gap gave them a new id and no heading. The cost: someone
@@ -69,10 +75,27 @@
     # Under this smoothed speed a person is standing and keeps the heading
     # they last walked with, m/s.
     track_moving_speed: 0.3
+    # Where a track with no box is expected: its velocity carried forward,
+    # fading with this time constant, s (at most this many seconds of it).
+    # People mostly lose their box while turning or slowing down, so carrying
+    # the full velocity overshot.
+    track_prediction_time_constant: 1.0
 
-    # A box under this is not published. 0.35 is what the model's own bundle
-    # ships for every class and range.
+    # A box under this is not published, but a tracked person's (below). 0.35
+    # is what the model's own bundle ships for every class and range.
     score_threshold: 0.35
+
+    # A person's box under score_threshold is still published, with the track's
+    # id and heading, when it is at or over this and continues a track. It
+    # never starts one, and continues none whose last box at or over
+    # score_threshold is more than track_max_missed_seconds old, so a track
+    # cannot go on over whatever scores low where a person left. A person's
+    # score hovers around score_threshold (median 0.47 within 5 m): without
+    # this they have a box in under half the scans, and a new id after each
+    # longer gap. Lower: fewer gaps, more boxes that are not a person
+    # (docs/plan-gpu-inference.md has both, measured). score_threshold or over
+    # switches it off.
+    track_continue_score_threshold: 0.20
 
     # Scans before the newest one stacked into the network's input, each point
     # with how far behind it is. A MID360 scan alone is ~8 k points here, and

@@ -15,7 +15,8 @@ without one sends nothing, so a consumer clears what it shows by its age.
 
 People are tracked from scan to scan (tracking.py): the model's own yaw for a
 person flips front to back, so their box is turned the way they walk and
-carries the track's id.
+carries the track's id. A person's score hovers around `score_threshold`, so
+a box under it is still published when it continues a person's track.
 """
 
 from dataclasses import dataclass
@@ -77,8 +78,12 @@ class ObjectDetector(Node):
             max_missed_seconds=declare("track_max_missed_seconds", 3.0).value,
             velocity_time_constant=declare("track_velocity_time_constant", 0.5).value,
             moving_speed=declare("track_moving_speed", 0.3).value,
+            match_distance_growth=declare("track_match_distance_growth", 0.3).value,
+            prediction_time_constant=declare("track_prediction_time_constant", 1.0).value,
         )
         self._score = declare("score_threshold", 0.35).value
+        # At or over score_threshold switches it off: no box is weak.
+        self._continue_score = declare("track_continue_score_threshold", 0.2).value
         self._max_height = declare("max_height", 0.0).value
         self._tf_timeout = declare("transform_tolerance", 0.2).value
         self._odom_frame = declare("odom_frame", "pointlio_odom").value
@@ -114,6 +119,7 @@ class ObjectDetector(Node):
             f"idle until detected_objects has a subscriber (model '{self._model_dir}', "
             f"lidar_height {self._lidar_height} m, {num_past} past frames, "
             f"publishing scans with {self._trigger_classes} within {self._max_range} m, "
+            f"boxes from score {self._score}, tracks continued from {self._continue_score}, "
             f"{tracker_settings})"
         )
 
@@ -221,20 +227,23 @@ class ObjectDetector(Node):
                 R, t, yaw = cf.level_from_odom(R_ob, t_ob, self._lidar_height)
                 points = self._sweeps.stacked(R, t, self._max_height)
             started = time.monotonic()
-            level_boxes = model.detect(points, self._score)
+            level_boxes = model.detect(points, min(self._score, self._continue_score))
             # Judged in the level frame, whose origin is on the ground under the lidar.
             near = cp.within_range(level_boxes, self._max_range)
             boxes = cf.boxes_to_odom(level_boxes, R, t, yaw)
+            strong = boxes[:, cp.SCORE] >= self._score
             # Every person is tracked, so one walking into range already has a heading.
             people = cp.rows_with_labels(boxes, trigger_labels)
             with self._lock:
                 ids, headings = self._tracker.update(
-                    stamp.sec + stamp.nanosec * 1e-9, boxes[people, :2]
+                    stamp.sec + stamp.nanosec * 1e-9, boxes[people, :2], strong[people]
                 )
             track_ids = np.zeros(len(boxes), dtype=np.int64)
             track_ids[people] = ids
-            boxes = cp.set_headings(boxes, people, headings)[near]
-            track_ids = track_ids[near]
+            # A box under score_threshold is published only as a tracked person's.
+            keep = near & (strong | (track_ids > 0))
+            boxes = cp.set_headings(boxes, people, headings)[keep]
+            track_ids = track_ids[keep]
             published = cp.has_labels(boxes, trigger_labels)
             if published:
                 try:

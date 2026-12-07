@@ -39,6 +39,16 @@ which is how to tell. `id` is the track's number, the same from scan to scan
 while the person stays detected (a new one after 3 s unseen), and empty for
 every other class, whose yaw is the model's.
 
+**A tracked person's box may score under `score_threshold`.** A person's
+score hovers around it (median 0.47 within 5 m), so on one G23 bag people
+within 5 m had a box at or over 0.35 in 42 % of the scans, and a new id
+after most of the longer gaps. A box down to `track_continue_score_threshold`
+(0.20) is therefore published when it continues a person's track; it never
+starts one, and not for longer than `track_max_missed_seconds` after the
+track's last box at or over `score_threshold`. On that bag: a box in 73 % of
+the scans, 31 ids where there were 83. Every other class is published from
+`score_threshold` up, as before.
+
 What a consumer can rely on:
 
 - **Only what is near, and only the scans with a person**: boxes further
@@ -57,7 +67,8 @@ What a consumer can rely on:
   slower than the lidar detects on the newest one and skips the rest; the rate
   of `detected_objects` is at most the network's, not the lidar's.
 - **Tracking is for people only, and simple**: nearest match to where each
-  track is expected, no Kalman filter, no velocity published. Two people who
+  track is expected (its velocity carried forward, fading, with a reach that
+  grows while it goes undetected), no Kalman filter, no velocity published. Two people who
   cross within `track_match_distance` of each other can swap ids. The boxes
   are for display; nothing here feeds navigation.
 
@@ -77,10 +88,13 @@ What a consumer can rely on:
 | `publish_trigger_classes` | `["PEDESTRIAN"]` | a scan is published only when one of its boxes is of these classes, named as in the model's `ml_package.param.yaml`; a name the model does not have stops the model from loading, with an error logged |
 | `publish_max_range` | 5.0 | boxes further than this from the robot are not published, m |
 | `track_match_distance` | 0.6 | a person's box further than this from where a track is expected starts a new track, m |
+| `track_match_distance_growth` | 0.3 | the reach above grows by this per second a track has had no box, m/s |
+| `track_prediction_time_constant` | 1.0 | a track with no box is expected where its velocity, fading with this time constant, takes it, s |
 | `track_max_missed_seconds` | 3.0 | a track with no box for this long is dropped; long, because a person close to the robot loses their box for seconds at a time |
 | `track_velocity_time_constant` | 0.5 | smoothing of a track's velocity, s |
 | `track_moving_speed` | 0.3 | under this speed a person is standing and keeps their last heading, m/s |
-| `score_threshold` | 0.35 | boxes under it are not published |
+| `score_threshold` | 0.35 | boxes under it are not published, but a tracked person's (next row) |
+| `track_continue_score_threshold` | 0.20 | a person's box from this score up is published when it continues a track whose last box at or over `score_threshold` is no older than `track_max_missed_seconds`; `score_threshold` or over switches it off |
 | `num_past_frames` | 2 | scans stacked behind the newest |
 | `max_height` | 0.0 | drop points this far above the ground, m; 0 keeps all |
 | `transform_tolerance` | 0.2 | s a scan waits for its transform |
@@ -209,7 +223,8 @@ uv run --with numpy --with pyyaml --with pytest python -m pytest test
 `test/test_centerpoint.py` (pillars, scatter, decoding, NMS against hand-worked
 numbers, TensorRT's input ranges, the classes that trigger publishing, the
 range mask and the headings written into boxes), `test/test_tracking.py` (the
-people tracker on walked, stood, stopped and crossing paths), `test/test_cloud_frames.py` (the level
+people tracker on walked, stood, stopped and crossing paths, and on boxes under
+the score threshold), `test/test_cloud_frames.py` (the level
 frame, the sweep stack) and `test/test_execution_providers.py` (the provider
 list onnxruntime is handed, TensorRT's options) need neither ROS nor weights. The decoding as a whole is checked by eye on a
 driving scan: `python -m syncai_object_detection.centerpoint <kitti .bin>
